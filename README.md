@@ -11,12 +11,14 @@ AniDownloader is a terminal-based application for automatically managing anime s
 - **Automated Downloads**: Fetches torrents for specified anime series from Nyaa.si by simply providing the series name.
 - **Continuous Operation**: Runs continuously, suitable for daemon operation under Linux.
 - **Torrent-Based**: Uses torrents for file transfers, not direct downloads.
-- **Intelligent Filtering**: Filters episodes based on criteria such as file size, age, and language.
+- **Intelligent Filtering**: Filters episodes based on criteria such as file size, age, and language. Preferred language is used when available; secondary language can be accepted after an optional delay in days when no preferred release exists.
 - **Selective Episode Handling**: Detects and downloads the highest quality version of each episode that includes the required subtitle language.
 - **Efficient Resource Management**: Limits bandwidth and request rate to avoid source website rate limits.
 - **Transcoding Support**: Automatically transcodes downloaded episodes to a smaller, device-compatible format using `ffmpeg`.
+- **Optional Subtitle Extraction**: After encoding, subtitle streams can be extracted to individual external files (`.ass`, `.srt`, etc.) next to the video. Controlled by the `ExtractSubtitlesAfterEncode` setting.
 - **Automated Cleanup**: Cleans up incomplete files and temporary folders, helping to recover gracefully from power interruptions or partial downloads.
 - **Organized File Management**: Creates folders and assigns correct episode numbers to each file for easy access.
+- **Manual / Dropped Episodes**: Drop a `{seriesname XX}.temp` folder containing `{seriesname XX}.torrent` (or `.magnet`) plus `state.Downloading` and the periodic scan will start it. The web UI also has a Manual Download tab that accepts a magnet link or torrent upload.
 
 ## Requirements
 
@@ -47,10 +49,35 @@ dotnet run Anidownloader.dll
 ```
 
 ## Build as an Self-Contained, Single file
-It is recommended to build AniDownloader as an stand-alone binary. Pre-Built stand-alone blobs are availiable in Releases but you can build your own with Build-SingleFile-Linux.bat or running the following command:
+It is recommended to build AniDownloader as an stand-alone binary. Pre-Built stand-alone blobs are available in Releases but you can build your own with the provided scripts or by running `dotnet publish` directly.
+
+**macOS cross-compile (recommended when building from a Mac):**
 ```bash
-dotnet publish -c Release -r linux-x64 --self-contained /p:PublishSingleFile=true /p:PublishSelfContained=true
+chmod +x Build-SingleFile-macOS-CrossCompile.sh
+./Build-SingleFile-macOS-CrossCompile.sh
 ```
+This produces:
+- `./bin/win-x64/` (Windows x64)
+- `./bin/linux-x64/` (Linux x64)
+- `./bin/osx-arm64/` (macOS Apple Silicon / native)
+
+Windows batch scripts (run from Windows):
+- `Build-SingleFile-Linux.bat` — linux-x64
+- `Build-SingleFile-Windows.bat` — win-x64
+- `Build-SingleFile-aarm64.bat` — osx-arm64
+
+Other Unix shell scripts (single RID):
+- `Build-SingleFile-Linux.sh` — linux-x64
+- `Build-SingleFile-Linux-arm64.sh` — linux-arm64
+- `Build-SingleFile-macOS-arm64.sh` — osx-arm64
+- `Build-SingleFile-macOS-x64.sh` — osx-x64
+
+Example command (linux-x64):
+```bash
+dotnet publish AniDownloaderTerminal.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o ./bin/linux-x64/
+```
+
+Output binaries are placed under `./bin/<rid>/`.
 
 
 ## Running as a background task (Linux)
@@ -75,6 +102,7 @@ Configuration options can be set in AniDownloader.cfg and Series Data is stored 
 
 # Web Interface
 Access the web server at 127.0.0.1:8080 to manage downloads, view current list and change settings. Changing the default bind IP may require admin/root privileges.
+The Manual Download tab lets you queue a single episode by magnet or by uploading a .torrent file (series name, path, episode number).
 
 # Troubleshooting
 If the program crashes or becomes unresponsive, check logs in /var/log/AniDownloader.log.

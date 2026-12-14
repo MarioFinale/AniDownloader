@@ -289,6 +289,7 @@ namespace AniDownloaderTerminal
                     {
                         if (!SeriesDownloader.IsFileVerifiedPreferredCodec(finalPath))
                             SeriesDownloader.MarkFileAsVerifiedPreferredCodec(finalPath);
+                        SeriesDownloader.ExtractExternalSubtitles(finalPath);
                         return true;
                     }
                     // Incomplete leftover only — never touch the source inside .temp
@@ -496,6 +497,7 @@ namespace AniDownloaderTerminal
                     }
                 }
 
+                SeriesDownloader.ExtractExternalSubtitles(finalPath);
                 EncodingClaim.UpdateProgress(tempFolder, 100, "Worker-Done");
                 EncodingClaim.Release(tempFolder);
                 return true;

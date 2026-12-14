@@ -12,29 +12,34 @@ namespace AniDownloaderTerminal
         public string Category { get; }
         public decimal SizeMiB { get; }
         public string ProbableRes { get; }
+        /// <summary>
+        /// Publish date parsed from the Nyaa item, used for age checks and the quality override.
+        /// Null when the date could not be parsed.
+        /// </summary>
+        public DateTime? PublishDate { get; private set; }
         public int Seeders { get; }
 
-        private int? _probableEpNumber;
-        public int? ProbableEpNumber { get { return _probableEpNumber; } }
+        private int? _ProbableEpNumber;
+        public int? ProbableEpNumber { get { return _ProbableEpNumber; } }
         public Lang ProbableLang { get; set; }
-        private bool _isAnime;
-        public bool IsAnime { get { return _isAnime; } }
-        private bool _isTooOld;
-        public bool IsTooOld { get { return _isTooOld; } }
-        private bool _isTooNew;
-        public bool IsTooNew { get { return _isTooNew; } }
-        public bool TooFewSeeders { get { return _tooFewSeeders; } }
-        private readonly bool _tooFewSeeders;
+        private bool _IsAnime;
+        public bool IsAnime { get { return _IsAnime; } }
+        private bool _IsTooOld;
+        public bool IsTooOld { get { return _IsTooOld; } }
+        private bool _IsTooNew;
+        public bool IsTooNew { get { return _IsTooNew; } }
+        public bool TooFewSeeders { get { return _TooFewSeeders; } }
+        private readonly bool _TooFewSeeders;
 
         [GeneratedRegex("<pubDate>(.+)<\\/pubDate>[\\s\\S]+?CDATA.+?#(\\d{1,8}) \\| (.+?)<\\/a\\> \\| (.+?) \\| (.+?) \\| (.+?)\\]")]
         private static partial Regex NyaaCDATARegex();
         [GeneratedRegex("\\<nyaa\\:seeders\\>(\\d+)\\<\\/nyaa\\:seeders\\>")]
         private static partial Regex NyaaSeedersRegex();
-        [GeneratedRegex(@"(\d{3,4})[pi]")]
+        [GeneratedRegex(@"\b(?:4[kK]|2160[pi]?|2[kK]|1440[pi]?|1080[pi]?|720[pi]?|480[pi]?|360[pi]?|240[pi]?)\b", RegexOptions.IgnoreCase)]
         private static partial Regex ResolutionRegex();
         [GeneratedRegex(", (\\d{1,2}) (\\w{3,4}) (\\d{4})")]
         private static partial Regex DateRegex();
-        [GeneratedRegex(@"(?:s\d{1,2} *ep|ep| - |s\d{1,2}e)[ _-]*(\d{1,3})|(\d{1,3}) of \d{1,2}|^[\D ]+ (\d{1,2})(?:$|\.\D{1,3}$)|s*(?:\d{1,2}) e*(\d{1,3})(?:$|\.\D{1,3}$)", RegexOptions.IgnoreCase | RegexOptions.Singleline, "en-001")]
+        [GeneratedRegex(@"(?:s\d{1,2} *ep|ep| - |s\d{1,2}e)[ _-]*(\d{1,2})|(\d{1,2}) of \d{1,2}|^[\D ]+ (\d{1,2})(?:$|\.\D{1,3}$)", RegexOptions.IgnoreCase | RegexOptions.Singleline, "en-001")]
         private static partial Regex EpisodeNumberRegex();
         [GeneratedRegex(@"[^\w]eng\w*|english")]
         private static partial Regex EngLangRegex();
@@ -65,8 +70,8 @@ namespace AniDownloaderTerminal
             TorrentUrl = $"https://nyaa.si/download/{Id}.torrent";
             ProbableLang = Lang.Undefined;
             ProbableRes = DetermineResolution(Name);
-            _isTooOld = _tooFewSeeders = false;
-            _tooFewSeeders = Settings.TooFewSeeders >= Seeders;
+            _IsTooOld = _TooFewSeeders = false;
+            _TooFewSeeders = Settings.TooFewSeeders >= Seeders;
             SetAgeFromPubDate(match.Groups[1].Value.Trim());
             SetEpisodeNumber(Name);
             DetermineLanguage();
@@ -81,25 +86,47 @@ namespace AniDownloaderTerminal
             return 0;
         }
 
-        private string DetermineResolution(String content)
+        private string DetermineResolution(string content)
         {
             Match resMatch = ResolutionRegex().Match(content);
-            return resMatch.Success ? resMatch.Value.Trim() : SizeMiB > 500 ? "1080p" : "720p";
+            if (resMatch.Success)
+            {
+                return NormalizeResolutionToken(resMatch.Value);
+            }
+            // Title did not state a resolution. Use size as a rough stand-in.
+            return SizeMiB > 500 ? "1080p" : "720p";
+        }
+
+        /// <summary>
+        /// Maps a raw resolution token from a title (e.g. "2160p", "4K", "720i") to one of the
+        /// standard quality tiers used by the minimum-quality setting.
+        /// </summary>
+        private static string NormalizeResolutionToken(string token)
+        {
+            string lower = token.Trim().ToLowerInvariant();
+            if (lower.Contains("4k") || lower.Contains("2160")) return "4K";
+            if (lower.Contains("2k") || lower.Contains("1440")) return "2K";
+            if (lower.Contains("1080")) return "1080p";
+            if (lower.Contains("720")) return "720p";
+            if (lower.Contains("480")) return "480p";
+            if (lower.Contains("360") || lower.Contains("240")) return "<480p";
+            return "720p";
         }
 
 
         private void SetAgeFromPubDate(string pubdate)
         {
-            var dateMatch = DateRegex().Match(pubdate);
+            Match dateMatch = DateRegex().Match(pubdate);
             if (dateMatch.Success)
             {
-                var day = int.Parse(dateMatch.Groups[1].Value);
-                var month = MonthToNumber(dateMatch.Groups[2].Value.ToLowerInvariant());
-                var year = int.Parse(dateMatch.Groups[3].Value);
-                var episodeDate = new DateTime(year, month, day);
-                var ageSpan = DateTime.Now - episodeDate;
-                _isTooOld = ageSpan > TimeSpan.FromDays(Settings.TooOldDays);
-                _isTooNew = ageSpan < TimeSpan.FromMinutes(Settings.TooNewMinutes);
+                int day = int.Parse(dateMatch.Groups[1].Value);
+                int month = MonthToNumber(dateMatch.Groups[2].Value.ToLowerInvariant());
+                int year = int.Parse(dateMatch.Groups[3].Value);
+                DateTime episodeDate = new(year, month, day);
+                PublishDate = episodeDate;
+                TimeSpan ageSpan = DateTime.Now - episodeDate;
+                _IsTooOld = ageSpan > TimeSpan.FromDays(Settings.TooOldDays);
+                _IsTooNew = ageSpan < TimeSpan.FromMinutes(Settings.TooNewMinutes);
             }
         }
 
@@ -124,7 +151,7 @@ namespace AniDownloaderTerminal
         private void SetEpisodeNumber(String content)
         {
 
-            _probableEpNumber = GetEpNumberFromString(content);
+            _ProbableEpNumber = GetEpNumberFromString(content);
            
         }
 
@@ -135,29 +162,31 @@ namespace AniDownloaderTerminal
             if (epMatch.Groups[1].Success) return int.Parse(epMatch.Groups[1].Value);
             if (epMatch.Groups[2].Success) return int.Parse(epMatch.Groups[2].Value);
             if (epMatch.Groups[3].Success) return int.Parse(epMatch.Groups[3].Value);
-            if (epMatch.Groups[4].Success) return int.Parse(epMatch.Groups[4].Value);
             return null;
         }
 
         private void DetermineLanguage()
         {
-            _isAnime = Category.Contains("Anime");
-            if (_isAnime && !Category.Contains("Anime - Raw"))
+            _IsAnime = Category.Contains("Anime");
+            if (_IsAnime && !Category.Contains("Anime - Raw"))
             {
-                var nameLower = Name.ToLowerInvariant();
-                var isCustom = Regex.IsMatch(nameLower, Settings.CustomLanguageNameRegex);
-                var isEnglish = EngLangRegex().IsMatch(nameLower);
+                string nameLower = Name.ToLowerInvariant();
+                bool isCustom = Regex.IsMatch(nameLower, Settings.CustomLanguageNameRegex);
+                bool isSecondary = Regex.IsMatch(nameLower, Settings.SecondaryLanguageNameRegex);
+                bool isEnglish = EngLangRegex().IsMatch(nameLower);
 
                 if (isCustom && isEnglish) ProbableLang = Lang.CustomAndEng;
                 else if (isCustom) ProbableLang = Lang.Custom;
+                else if (isSecondary && isEnglish) ProbableLang = Lang.SecondaryAndEng;
+                else if (isSecondary) ProbableLang = Lang.Secondary;
                 else if (isEnglish) ProbableLang = Lang.Eng;
             }
-            else if (_isAnime) ProbableLang = Lang.RAW;
+            else if (_IsAnime) ProbableLang = Lang.RAW;
         }
 
         public void AddEpisodeNumberOffset(int Offset) {
 
-            _probableEpNumber += Offset; 
+            _ProbableEpNumber += Offset; 
         }
 
         public static string[] GetOnlineEpisodesListFromContent(string content)
@@ -177,19 +206,28 @@ namespace AniDownloaderTerminal
                 string description = Name + " " + descriptionMatch.Groups[1].Value;
 
                 bool isCustom = Regex.Match(description, Settings.CustomLanguageDescriptionRegex, RegexOptions.IgnoreCase).Success;
+                bool isSecondary = Regex.Match(description, Settings.SecondaryLanguageDescriptionRegex, RegexOptions.IgnoreCase).Success;
                 bool isEnglish = NyaaEnglishLangDescriptionRegex().Match(description).Success;
 
                 if (isCustom && isEnglish)
                 {
                     resultLang = Lang.CustomAndEng;
                 }
-                else if (isEnglish)
-                {
-                    resultLang = Lang.Eng;
-                }
                 else if (isCustom)
                 {
                     resultLang = Lang.Custom;
+                }
+                else if (isSecondary && isEnglish)
+                {
+                    resultLang = Lang.SecondaryAndEng;
+                }
+                else if (isSecondary)
+                {
+                    resultLang = Lang.Secondary;
+                }
+                else if (isEnglish)
+                {
+                    resultLang = Lang.Eng;
                 }
             }
 

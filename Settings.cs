@@ -57,6 +57,23 @@
         public static bool UseCustomLanguage { get => _UseCustomLanguage; set => _UseCustomLanguage = value; }
         static bool _UseCustomLanguage = true;
 
+        /// <summary>
+        /// When true, if no release matching the preferred language is found for an episode,
+        /// a release matching the secondary language regex is accepted instead.
+        /// The preferred language is Custom (when UseCustomLanguage is true) or English.
+        /// </summary>
+        public static bool UseSecondaryLanguageWhenNoPreferred { get => _UseSecondaryLanguageWhenNoPreferred; set => _UseSecondaryLanguageWhenNoPreferred = value; }
+        static bool _UseSecondaryLanguageWhenNoPreferred = false;
+
+        /// <summary>
+        /// Number of days that must pass after the newest secondary-language release
+        /// before it is accepted when no preferred-language candidate exists.
+        /// A value of 0 means accept a secondary-language release immediately
+        /// (when UseSecondaryLanguageWhenNoPreferred is true).
+        /// </summary>
+        public static ulong SecondaryLanguageDelayDays { get => _SecondaryLanguageDelayDays; set => _SecondaryLanguageDelayDays = value; }
+        static ulong _SecondaryLanguageDelayDays = 0;
+
         public static string ListeningIP { get => _ListeningIP; set => _ListeningIP = value; }
         static string _ListeningIP = "127.0.0.1";
 
@@ -75,6 +92,16 @@
         /// </summary>
         public static bool EnableExistingVideoScanAndOptimize { get => _EnableExistingVideoScanAndOptimize; set => _EnableExistingVideoScanAndOptimize = value; }
         static bool _EnableExistingVideoScanAndOptimize = true;
+
+        /// <summary>
+        /// When true, after a successful encode (and optional MKV optimization), subtitle streams
+        /// present in the output file are extracted to individual external files next to the video.
+        /// Files are named {basename}.{language}.{extension} (e.g. Episode 01.eng.ass).
+        /// Extraction failures are logged but do not fail the encode or delete the video.
+        /// Default is false.
+        /// </summary>
+        public static bool ExtractSubtitlesAfterEncode { get => _ExtractSubtitlesAfterEncode; set => _ExtractSubtitlesAfterEncode = value; }
+        static bool _ExtractSubtitlesAfterEncode = false;
 
         /// <summary>
         /// Codec considered already optimized by the library scanner and by post-encode verification.
@@ -140,6 +167,19 @@
         public static string CustomLanguageDescriptionRegex { get => _CustomLanguageDescriptionRegex; set => _CustomLanguageDescriptionRegex = value; }
         static string _CustomLanguageDescriptionRegex = @"[^\w]esp[^\w]|spa[^\w]| es[^\w]|[Ee]spañol|[Ss]panish";
 
+        /// <summary>
+        /// Regex matched against the release name to detect the secondary language.
+        /// Used only when UseSecondaryLanguageWhenNoPreferred is true and no preferred-language release exists.
+        /// </summary>
+        public static string SecondaryLanguageNameRegex { get => _SecondaryLanguageNameRegex; set => _SecondaryLanguageNameRegex = value; }
+        static string _SecondaryLanguageNameRegex = @"[^\w]jap[^\w]|jpn[^\w]|[Jj]apanese|[Jj]aponés";
+
+        /// <summary>
+        /// Regex matched against the release name plus Nyaa description to detect the secondary language.
+        /// </summary>
+        public static string SecondaryLanguageDescriptionRegex { get => _SecondaryLanguageDescriptionRegex; set => _SecondaryLanguageDescriptionRegex = value; }
+        static string _SecondaryLanguageDescriptionRegex = @"[^\w]jap[^\w]|jpn[^\w]|[Jj]apanese|[Jj]aponés";
+
         public static string OutputTranscodeCommandLineArguments { get => _OutputTranscodeCommandLineArguments; set => _OutputTranscodeCommandLineArguments = value; }
         static string _OutputTranscodeCommandLineArguments = "-map 0 -map -0:d? -disposition:s:0 default -scodec copy -c:a aac -ac 2 -b:a 320k -vcodec libx264 -crf 25 -preset slow -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags faststart -tune fastdecode -pix_fmt yuv420p -vf \"crop=trunc(iw/2)*2:trunc(ih/2)*2\"";
         public static string UserName { get => _UserName; set => _UserName = value; }
@@ -202,9 +242,10 @@
                 TryUpdateSetting(settingValues, "ListeningIP", ref _ListeningIP);
                 TryUpdateSetting(settingValues, "DefaultPath", ref _DefaultPath);
                 TryUpdateSetting(settingValues, "SearchPaths", ref _SearchPaths);
-                TryUpdateSetting(settingValues, "_NeedsConvertFileName", ref _NeedsConvertFileName);
+                TryUpdateSetting(settingValues, "NeedsConvertFileName", ref _NeedsConvertFileName);
                 TryUpdateSetting(settingValues, "VerifiedH264MarkerSuffix", ref _VerifiedH264MarkerSuffix);
                 TryUpdateSetting(settingValues, "EnableExistingVideoScanAndOptimize", ref _EnableExistingVideoScanAndOptimize);
+                TryUpdateSetting(settingValues, "ExtractSubtitlesAfterEncode", ref _ExtractSubtitlesAfterEncode);
                 TryUpdateSetting(settingValues, "PreferredVideoCodec", ref _PreferredVideoCodec);
                 TryUpdateSetting(settingValues, "WorkerClaimFileName", ref _WorkerClaimFileName);
                 TryUpdateSetting(settingValues, "WorkerClaimStaleSeconds", ref _WorkerClaimStaleSeconds);
@@ -215,6 +256,10 @@
                 TryUpdateSetting(settingValues, "CustomLanguageNameRegex", ref _CustomLanguageNameRegex);
                 TryUpdateSetting(settingValues, "CustomLanguageDescriptionRegex", ref _CustomLanguageDescriptionRegex);
                 TryUpdateSetting(settingValues, "UseCustomLanguage", ref _UseCustomLanguage);
+                TryUpdateSetting(settingValues, "SecondaryLanguageNameRegex", ref _SecondaryLanguageNameRegex);
+                TryUpdateSetting(settingValues, "SecondaryLanguageDescriptionRegex", ref _SecondaryLanguageDescriptionRegex);
+                TryUpdateSetting(settingValues, "UseSecondaryLanguageWhenNoPreferred", ref _UseSecondaryLanguageWhenNoPreferred);
+                TryUpdateSetting(settingValues, "SecondaryLanguageDelayDays", ref _SecondaryLanguageDelayDays);
                 TryUpdateSetting(settingValues, "OutputTranscodeCommandLineArguments", ref _OutputTranscodeCommandLineArguments);
                 TryUpdateSetting(settingValues, "UseTranscodingHWAccel", ref _UseTranscodingHWAccel);
                 TryUpdateSetting(settingValues, "UserName", ref _UserName);

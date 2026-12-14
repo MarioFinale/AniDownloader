@@ -168,6 +168,18 @@ namespace AniDownloaderTerminal
                     continue;
                 }
 
+                if (path == "/warnings")
+                {
+                    responseData = GetLanguageWarningsHtml();
+                    byte[] warnBytes = Encoding.UTF8.GetBytes(responseData);
+                    resp.ContentType = "text/html";
+                    resp.ContentEncoding = Encoding.UTF8;
+                    resp.ContentLength64 = warnBytes.LongLength;
+                    await resp.OutputStream.WriteAsync(warnBytes);
+                    resp.Close();
+                    continue;
+                }
+
                 if (path == "/style.css")
                 {
                     responseData = File.ReadAllText(Path.Join(Global.Exepath, "style.css"));
@@ -251,6 +263,12 @@ namespace AniDownloaderTerminal
                     Program.Settings.LoadAndValidateSettingsFile();
                 }
 
+                if ((req.HttpMethod == "POST") && (req.Url != null) && (req.Url.AbsolutePath == "/manualdownload"))
+                {
+                    await HandleManualDownloadAsync(req, resp);
+                    continue;
+                }
+
 
 
                 pageData = File.ReadAllText(Path.Join(Global.Exepath, "SettingsPage.htm")).Replace("==========TABLE HERE===========", ConvertSeriesDataTableToHTML(Global.SeriesTable));
@@ -313,6 +331,16 @@ namespace AniDownloaderTerminal
                     pageData = pageData.Replace("<!--EnableExistingVideoScanAndOptimizeTrueSelected-->", "");
                     pageData = pageData.Replace("<!--EnableExistingVideoScanAndOptimizeFalseSelected-->", "selected");
                 }
+                if (Settings.ExtractSubtitlesAfterEncode)
+                {
+                    pageData = pageData.Replace("<!--ExtractSubtitlesAfterEncodeTrueSelected-->", "selected");
+                    pageData = pageData.Replace("<!--ExtractSubtitlesAfterEncodeFalseSelected-->", "");
+                }
+                else
+                {
+                    pageData = pageData.Replace("<!--ExtractSubtitlesAfterEncodeTrueSelected-->", "");
+                    pageData = pageData.Replace("<!--ExtractSubtitlesAfterEncodeFalseSelected-->", "selected");
+                }
                 string preferredCodec = Settings.PreferredVideoCodec?.Trim().ToLowerInvariant() ?? "h264";
                 if (preferredCodec == "hevc" || preferredCodec == "h265")
                 {
@@ -340,8 +368,18 @@ namespace AniDownloaderTerminal
                 }
                 else
                 {
-                    pageData = pageData.Replace("<!--UseUseCustomLanguageTrueSelected-->", "");
+                    pageData = pageData.Replace("<!--UseCustomLanguageTrueSelected-->", "");
                     pageData = pageData.Replace("<!--UseCustomLanguageFalseSelected-->", "selected");
+                }
+                if (Settings.UseSecondaryLanguageWhenNoPreferred)
+                {
+                    pageData = pageData.Replace("<!--UseSecondaryLanguageWhenNoPreferredTrueSelected-->", "selected");
+                    pageData = pageData.Replace("<!--UseSecondaryLanguageWhenNoPreferredFalseSelected-->", "");
+                }
+                else
+                {
+                    pageData = pageData.Replace("<!--UseSecondaryLanguageWhenNoPreferredTrueSelected-->", "");
+                    pageData = pageData.Replace("<!--UseSecondaryLanguageWhenNoPreferredFalseSelected-->", "selected");
                 }
 
                 pageData = pageData.Replace("ListeningIP-replace", Settings.ListeningIP.ToString());
@@ -351,8 +389,18 @@ namespace AniDownloaderTerminal
                 pageData = pageData.Replace("UncensoredEpisodeRegex-replace", Settings.UncensoredEpisodeRegex.ToString().Replace("\"", "&quot;"));
                 pageData = pageData.Replace("CustomLanguageNameRegex-replace", Settings.CustomLanguageNameRegex.ToString().Replace("\"", "&quot;"));
                 pageData = pageData.Replace("CustomLanguageDescriptionRegex-replace", Settings.CustomLanguageDescriptionRegex.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("SecondaryLanguageNameRegex-replace", Settings.SecondaryLanguageNameRegex.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("SecondaryLanguageDescriptionRegex-replace", Settings.SecondaryLanguageDescriptionRegex.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("SecondaryLanguageDelayDays-replace", Settings.SecondaryLanguageDelayDays.ToString());
                 pageData = pageData.Replace("OutputTranscodeCommandLineArguments-replace", Settings.OutputTranscodeCommandLineArguments.ToString().Replace("\"", "&quot;"));
-
+                pageData = pageData.Replace("VerifiedH264MarkerSuffix-replace", Settings.VerifiedH264MarkerSuffix.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("WorkerClaimFileName-replace", Settings.WorkerClaimFileName.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("WorkerClaimStaleSeconds-replace", Settings.WorkerClaimStaleSeconds.ToString());
+                pageData = pageData.Replace("WorkerId-replace", Settings.WorkerId.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("WorkerScanIntervalMs-replace", Settings.WorkerScanIntervalMs.ToString());
+                pageData = pageData.Replace("WorkerClaimRefreshMs-replace", Settings.WorkerClaimRefreshMs.ToString());
+                pageData = pageData.Replace("UserName-replace", Settings.UserName.ToString().Replace("\"", "&quot;"));
+                pageData = pageData.Replace("Password-replace", Settings.Password.ToString().Replace("\"", "&quot;"));
                 responseData = pageData;
                 resp.ContentType = "text/html";
 
@@ -546,6 +594,236 @@ namespace AniDownloaderTerminal
                 sb.Append("</tr>");
             }
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Builds a simple HTML list of series that have old episodes which do not match the language filter.
+        /// Reads language_warnings.txt written by the series scanner. Returns a message when the file is missing or empty.
+        /// </summary>
+        private static string GetLanguageWarningsHtml()
+        {
+            try
+            {
+                string warningPath = Path.Join(Global.Exepath, "language_warnings.txt");
+                if (!File.Exists(warningPath))
+                {
+                    return "<html><body><h2>Language Warnings</h2><p>No warning file yet. The list is written after the next full series scan.</p></body></html>";
+                }
+                string[] lines = File.ReadAllLines(warningPath);
+                bool hasContent = false;
+                foreach (string line in lines)
+                {
+                    if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        hasContent = true;
+                        break;
+                    }
+                }
+                if (!hasContent)
+                {
+                    return "<html><body><h2>Language Warnings</h2><p>No series currently have old episodes that fail the language filter.</p></body></html>";
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.Append("<html><head><title>Language Warnings</title></head><body>");
+                sb.Append("<h2>Series with old episodes that do not match the language filter</h2>");
+                sb.Append("<ul>");
+                foreach (string line in lines)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    sb.Append("<li>").Append(System.Net.WebUtility.HtmlEncode(line.Trim())).Append("</li>");
+                }
+                sb.Append("</ul>");
+                sb.Append("<p><a href=\"/\">Back to settings</a></p>");
+                sb.Append("</body></html>");
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"Failed to read language warnings: {ex.Message}", "GetLanguageWarningsHtml");
+                return "<html><body><h2>Language Warnings</h2><p>Error reading the warning file.</p></body></html>";
+            }
+        }
+
+
+        /// <summary>
+        /// Accepts a manual episode download request (magnet link or uploaded .torrent file)
+        /// and queues it for download and later transcoding.
+        /// </summary>
+        /// <remarks>
+        /// How it works: creates {series} {episode:00}.temp, writes state.Downloading, stores the
+        /// magnet or torrent file, then calls Program.QueueManualResumeAsync so the torrent starts immediately.
+        /// </remarks>
+        private async Task HandleManualDownloadAsync(HttpListenerRequest req, HttpListenerResponse resp)
+        {
+            string seriesName = string.Empty;
+            string path = string.Empty;
+            int episodeNumber = 0;
+            string magnet = string.Empty;
+            byte[]? torrentBytes = null;
+
+            try
+            {
+                string contentType = req.ContentType ?? string.Empty;
+                if (!contentType.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase))
+                {
+                    resp.StatusCode = 400;
+                    byte[] err = Encoding.UTF8.GetBytes("Expected multipart/form-data");
+                    await resp.OutputStream.WriteAsync(err);
+                    resp.Close();
+                    return;
+                }
+
+                string boundary = string.Empty;
+                foreach (string part in contentType.Split(';'))
+                {
+                    string trimmed = part.Trim();
+                    if (trimmed.StartsWith("boundary=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        boundary = trimmed.Substring("boundary=".Length).Trim('"');
+                        break;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(boundary))
+                {
+                    resp.StatusCode = 400;
+                    resp.Close();
+                    return;
+                }
+
+                using MemoryStream bodyStream = new();
+                await req.InputStream.CopyToAsync(bodyStream);
+                byte[] bodyBytes = bodyStream.ToArray();
+
+                byte[] boundaryBytes = Encoding.UTF8.GetBytes("--" + boundary);
+                int pos = 0;
+                while (pos < bodyBytes.Length)
+                {
+                    int boundPos = IndexOf(bodyBytes, boundaryBytes, pos);
+                    if (boundPos < 0) break;
+                    int nextBound = IndexOf(bodyBytes, boundaryBytes, boundPos + boundaryBytes.Length);
+                    if (nextBound < 0) nextBound = bodyBytes.Length;
+
+                    int headerStart = boundPos + boundaryBytes.Length;
+                    // skip CRLF after boundary
+                    if (headerStart + 1 < bodyBytes.Length && bodyBytes[headerStart] == '\r') headerStart += 2;
+                    else if (headerStart < bodyBytes.Length && bodyBytes[headerStart] == '\n') headerStart += 1;
+
+                    int headerEnd = IndexOf(bodyBytes, Encoding.UTF8.GetBytes("\r\n\r\n"), headerStart);
+                    if (headerEnd < 0) headerEnd = IndexOf(bodyBytes, Encoding.UTF8.GetBytes("\n\n"), headerStart);
+                    if (headerEnd < 0) { pos = nextBound; continue; }
+
+                    string headers = Encoding.UTF8.GetString(bodyBytes, headerStart, headerEnd - headerStart);
+                    int dataStart = headerEnd + (bodyBytes[headerEnd] == '\r' ? 4 : 2);
+                    int dataEnd = nextBound;
+                    // trim trailing CRLF
+                    if (dataEnd > dataStart + 1 && bodyBytes[dataEnd - 2] == '\r' && bodyBytes[dataEnd - 1] == '\n')
+                        dataEnd -= 2;
+                    else if (dataEnd > dataStart && bodyBytes[dataEnd - 1] == '\n')
+                        dataEnd -= 1;
+
+                    string name = string.Empty;
+                    string filename = string.Empty;
+                    foreach (string line in headers.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+                    {
+                        if (line.StartsWith("Content-Disposition:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (string dispPart in line.Split(';'))
+                            {
+                                string d = dispPart.Trim();
+                                if (d.StartsWith("name=", StringComparison.OrdinalIgnoreCase))
+                                    name = d.Substring(5).Trim('"');
+                                else if (d.StartsWith("filename=", StringComparison.OrdinalIgnoreCase))
+                                    filename = d.Substring(9).Trim('"');
+                            }
+                        }
+                    }
+
+                    byte[] valueBytes = new byte[Math.Max(0, dataEnd - dataStart)];
+                    if (valueBytes.Length > 0)
+                        Array.Copy(bodyBytes, dataStart, valueBytes, 0, valueBytes.Length);
+                    string value = Encoding.UTF8.GetString(valueBytes);
+
+                    if (name == "seriesName") seriesName = value.Trim();
+                    else if (name == "path") path = value.Trim();
+                    else if (name == "episodeNumber") int.TryParse(value.Trim(), out episodeNumber);
+                    else if (name == "magnet") magnet = value.Trim();
+                    else if (name == "torrentFile" && !string.IsNullOrWhiteSpace(filename) && valueBytes.Length > 0)
+                        torrentBytes = valueBytes;
+
+                    pos = nextBound;
+                }
+
+                if (string.IsNullOrWhiteSpace(seriesName) || string.IsNullOrWhiteSpace(path) || episodeNumber < 1)
+                {
+                    resp.StatusCode = 400;
+                    byte[] err = Encoding.UTF8.GetBytes("seriesName, path and a positive episodeNumber are required.");
+                    await resp.OutputStream.WriteAsync(err);
+                    resp.Close();
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(magnet) && (torrentBytes == null || torrentBytes.Length == 0))
+                {
+                    resp.StatusCode = 400;
+                    byte[] err = Encoding.UTF8.GetBytes("Provide either a magnet link or a torrent file.");
+                    await resp.OutputStream.WriteAsync(err);
+                    resp.Close();
+                    return;
+                }
+
+                string episodeName = seriesName.Trim() + " " + episodeNumber.ToString("00");
+                string tempDir = Path.Combine(path, episodeName + ".temp");
+                Directory.CreateDirectory(tempDir);
+
+                foreach (string existing in Directory.EnumerateFiles(tempDir, "state.*"))
+                {
+                    try { File.Delete(existing); } catch { }
+                }
+                File.WriteAllText(Path.Combine(tempDir, "state.Downloading"), "Downloading");
+
+                if (!string.IsNullOrWhiteSpace(magnet))
+                {
+                    File.WriteAllText(Path.Combine(tempDir, episodeName + ".magnet"), magnet);
+                }
+                else if (torrentBytes != null)
+                {
+                    File.WriteAllBytes(Path.Combine(tempDir, episodeName + ".torrent"), torrentBytes);
+                }
+
+                await Program.QueueManualResumeAsync(path, tempDir);
+
+                resp.StatusCode = 200;
+                byte[] ok = Encoding.UTF8.GetBytes("Queued " + episodeName + " for download and transcode.");
+                resp.ContentType = "text/plain; charset=utf-8";
+                await resp.OutputStream.WriteAsync(ok);
+                resp.Close();
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"Manual download failed: {ex.Message}", "HandleManualDownloadAsync");
+                try
+                {
+                    resp.StatusCode = 500;
+                    byte[] err = Encoding.UTF8.GetBytes("Manual download failed: " + ex.Message);
+                    await resp.OutputStream.WriteAsync(err);
+                    resp.Close();
+                }
+                catch { }
+            }
+        }
+
+        private static int IndexOf(byte[] source, byte[] pattern, int start)
+        {
+            for (int i = start; i <= source.Length - pattern.Length; i++)
+            {
+                bool match = true;
+                for (int j = 0; j < pattern.Length; j++)
+                {
+                    if (source[i + j] != pattern[j]) { match = false; break; }
+                }
+                if (match) return i;
+            }
+            return -1;
         }
 
     }

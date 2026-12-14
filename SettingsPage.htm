@@ -421,7 +421,150 @@
         .settings-group[open] summary::before { content: "▾ "; }
         .settings-group .table-responsive { margin: 0; }
         .settings-group table { margin-bottom: 0; }
-</style>
+
+        /* Info icon + floating popover for settings */
+        .info-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 1.15em;
+            height: 1.15em;
+            margin-left: 0.45em;
+            border-radius: 50%;
+            background: var(--muted);
+            color: var(--card-bg);
+            font-size: 0.72em;
+            font-weight: 700;
+            cursor: help;
+            position: relative;
+            vertical-align: middle;
+            line-height: 1;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        .info-icon:hover,
+        .info-icon:focus,
+        .info-icon.active {
+            background: var(--primary);
+            outline: none;
+        }
+
+        /* Floating popover rendered on document.body so it is never clipped */
+        .setting-popover {
+            position: fixed;
+            z-index: 10000;
+            max-width: 320px;
+            background: var(--card-bg);
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 0.65rem 0.9rem;
+            font-size: 0.82rem;
+            font-weight: 400;
+            line-height: 1.45;
+            box-shadow: var(--shadow);
+            text-align: left;
+            user-select: text;
+            pointer-events: auto;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.12s ease, visibility 0.12s;
+            word-wrap: break-word;
+        }
+        .setting-popover.visible {
+            opacity: 1;
+            visibility: visible;
+        }
+        .setting-popover::before {
+            content: "";
+            position: absolute;
+            left: 50%;
+            transform: translateX(-50%);
+            border: 6px solid transparent;
+        }
+        .setting-popover.above::before {
+            bottom: -12px;
+            border-top-color: var(--border);
+        }
+        .setting-popover.below::before {
+            top: -12px;
+            border-bottom-color: var(--border);
+        }
+
+
+    
+        /* Modal for detailed notes */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.55);
+            z-index: 10001;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1.5rem;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.2s ease, visibility 0.2s;
+        }
+        .modal-overlay.open {
+            opacity: 1;
+            visibility: visible;
+        }
+        .modal-dialog {
+            background: var(--card-bg);
+            color: var(--text);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+            max-width: 640px;
+            width: 100%;
+            max-height: 80vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .modal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 1rem 1.25rem;
+            border-bottom: 1px solid var(--border);
+        }
+        .modal-header h4 {
+            margin: 0;
+            font-size: 1.1rem;
+            font-weight: 600;
+        }
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 1.5rem;
+            line-height: 1;
+            cursor: pointer;
+            color: var(--muted);
+            padding: 0 0.25rem;
+        }
+        .modal-close:hover { color: var(--text); }
+        .modal-body {
+            padding: 1.25rem;
+            overflow-y: auto;
+            font-size: 0.92rem;
+            line-height: 1.5;
+        }
+        .modal-body h6 {
+            margin: 0.75rem 0 0.35rem;
+            font-weight: 500;
+            color: var(--text);
+        }
+        .modal-body h6:first-child { margin-top: 0; }
+        .modal-body code, .modal-body pre {
+            background: var(--help-bg);
+            padding: 0.15em 0.4em;
+            border-radius: 4px;
+            font-size: 0.88em;
+        }
+
+    </style>
 </head>
 <body>
     <div class="page-header">
@@ -459,6 +602,9 @@
             </li>
             <li class="nav-item" style="flex:1;">
                 <a class="nav-link" href="#" data-tab="settings">Program Settings</a>
+            </li>
+            <li class="nav-item" style="flex:1;">
+                <a class="nav-link" href="#" data-tab="manual">Manual Download</a>
             </li>
         </ul>
 
@@ -532,6 +678,48 @@
             </div>
         </div>
 
+        <!-- Tab: Manual Download -->
+        <div class="tab-pane" id="tab-manual">
+            <div class="content-card">
+                <h3>Manual Download</h3>
+                <p class="subtitle" style="margin-top:0.25rem; margin-bottom:1rem; color:var(--muted);">
+                    Queue a single episode by magnet link or by uploading a .torrent file.
+                    The episode is placed in <code>{series name} {episode:00}.temp</code>, downloaded, and then transcoded like any other episode.
+                    You can also drop the same folder structure on disk; the periodic scan will pick it up.
+                </p>
+                <form method="post" action="/manualdownload" enctype="multipart/form-data">
+                    <table class="table">
+                        <tr>
+                            <td>Series name</td>
+                            <td><input type="text" name="seriesName" required placeholder="Example Series" style="width:100%;"></td>
+                        </tr>
+                        <tr>
+                            <td>Path</td>
+                            <td><input type="text" name="path" required placeholder="/path/to/series" style="width:100%;"></td>
+                        </tr>
+                        <tr>
+                            <td>Episode number</td>
+                            <td><input type="number" name="episodeNumber" required min="1" max="999" placeholder="1" style="width:100%;"></td>
+                        </tr>
+                        <tr>
+                            <td>Magnet link (optional)</td>
+                            <td><input type="text" name="magnet" placeholder="magnet:?xt=urn:btih:..." style="width:100%;"></td>
+                        </tr>
+                        <tr>
+                            <td>Or upload .torrent (optional)</td>
+                            <td><input type="file" name="torrentFile" accept=".torrent"></td>
+                        </tr>
+                    </table>
+                    <div class="actions-row">
+                        <button type="submit" class="btn-modern">Queue manual download</button>
+                    </div>
+                </form>
+                <p class="subtitle" style="margin-top:1rem; color:var(--muted);">
+                    Provide either a magnet link or a torrent file. Episode name becomes <code>Series name 01</code>, <code>Series name 02</code>, etc.
+                </p>
+            </div>
+        </div>
+
         <!-- Tab: Program Settings -->
         <div class="tab-pane" id="tab-settings">
             <div class="content-card">
@@ -549,23 +737,23 @@
                                 </thead>
                                 <tbody>
                                 <tr>
-                                    <td>Max File Size (MB)</td>
+                                    <td>Max File Size (MB) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Max File Size (MB)" data-tooltip="Maximum file size in MB for candidate episodes. Releases larger than this are skipped.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="MaxFileSizeMb" value="MaxFileSizeMb-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Too few seeders Treshold</td>
+                                    <td>Too few seeders Treshold <span class="info-icon" tabindex="0" role="button" aria-label="Help for Too few seeders Treshold" data-tooltip="Minimum number of seeders required. Releases with fewer seeders are ignored.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="TooFewSeeders" value="TooFewSeeders-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Episode too old (days)</td>
+                                    <td>Episode too old (days) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Episode too old (days)" data-tooltip="Episodes older than this many days are skipped during search.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="TooOldDays" value="TooOldDays-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Episode too new (minutes)</td>
+                                    <td>Episode too new (minutes) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Episode too new (minutes)" data-tooltip="Episodes newer than this many minutes are skipped (helps avoid incomplete or unstable uploads).">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="TooNewMinutes" value="TooNewMinutes-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Minimum download quality</td>
+                                    <td>Minimum download quality <span class="info-icon" tabindex="0" role="button" aria-label="Help for Minimum download quality" data-tooltip="Lowest acceptable video quality for new downloads. Candidates below this tier are skipped unless the quality override condition is met. Allowed: <480p, 480p, 720p, 1080p, 2K, 4K.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="MinimumDownloadQuality">
                                             <option value="&lt;480p" <!--MinimumDownloadQualityLt480Selected--> >&lt;480p</option>
@@ -578,11 +766,11 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Override if last detected episode is over (hours) old</td>
+                                    <td>Override if last detected episode is over (hours) old <span class="info-icon" tabindex="0" role="button" aria-label="Help for Override if last detected episode is over (hours) old" data-tooltip="If no release meets the minimum quality and the newest candidate for the episode is older than this many hours, the best available release is downloaded anyway. Set to 0 to never download below the minimum quality.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="QualityOverrideHours" value="QualityOverrideHours-replace" min="0"></td>
                                 </tr>
                                 <tr>
-                                    <td>Exclude Batch Releases</td>
+                                    <td>Exclude Batch Releases <span class="info-icon" tabindex="0" role="button" aria-label="Help for Exclude Batch Releases" data-tooltip="When True, batch releases (torrents containing multiple episodes) are excluded from consideration.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="ExcludeBatchReleases">
                                             <option value="True" <!--ExcludeBatchReleasesTrueSelected-->>True</option>
@@ -606,15 +794,15 @@
                                 </thead>
                                 <tbody>
                                 <tr>
-                                    <td>Seeding time (hours)</td>
+                                    <td>Seeding time (hours) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Seeding time (hours)" data-tooltip="Minimum number of hours a completed download continues seeding before it becomes eligible for cleanup.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="SeedingTimeHours" value="SeedingTimeHours-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Seeding Ratio</td>
+                                    <td>Seeding Ratio <span class="info-icon" tabindex="0" role="button" aria-label="Help for Seeding Ratio" data-tooltip="Target seed ratio to reach before cleanup is allowed (used when Use Seeding Ratio is True).">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="SeedingRatio" value="SeedingRatio-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Use Seeding Ratio</td>
+                                    <td>Use Seeding Ratio <span class="info-icon" tabindex="0" role="button" aria-label="Help for Use Seeding Ratio" data-tooltip="When True, the seeding ratio target is used (in addition to or instead of the time limit) to decide when seeding can stop.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="UseRatio">
                                             <option value="True" <!--UseRatioTrueSelected-->>True</option>
@@ -638,11 +826,11 @@
                                 </thead>
                                 <tbody>
                                 <tr>
-                                    <td>Delay for web requests</td>
+                                    <td>Delay for web requests <span class="info-icon" tabindex="0" role="button" aria-label="Help for Delay for web requests" data-tooltip="Milliseconds to wait between requests to Nyaa.si. Higher values reduce the chance of being rate-limited.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="RPSDelayMs" value="RPSDelayMs-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Enable Web Server</td>
+                                    <td>Enable Web Server <span class="info-icon" tabindex="0" role="button" aria-label="Help for Enable Web Server" data-tooltip="Enable or disable the local web interface entirely.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableWebServer">
                                             <option value="True" <!--EnableWebServerTrueSelected-->>True</option>
@@ -651,12 +839,20 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Web server Port</td>
+                                    <td>Web server Port <span class="info-icon" tabindex="0" role="button" aria-label="Help for Web server Port" data-tooltip="TCP port the web server listens on (default 8080).">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="WebserverPort" value="WebserverPort-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Listening IP</td>
+                                    <td>Listening IP <span class="info-icon" tabindex="0" role="button" aria-label="Help for Listening IP" data-tooltip="IP address the web server binds to. Default 127.0.0.1 restricts access to localhost only.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="ListeningIP" value="ListeningIP-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Web username <span class="info-icon" tabindex="0" role="button" aria-label="Help for Web username" data-tooltip="Username required for HTTP basic authentication on the web interface.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="UserName" value="UserName-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Web password <span class="info-icon" tabindex="0" role="button" aria-label="Help for Web password" data-tooltip="Password required for HTTP basic authentication on the web interface.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="password" name="Password" value="Password-replace"></td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -674,15 +870,15 @@
                                 </thead>
                                 <tbody>
                                 <tr>
-                                    <td>Default Series Path</td>
+                                    <td>Default Series Path <span class="info-icon" tabindex="0" role="button" aria-label="Help for Default Series Path" data-tooltip="Default folder path used when adding a new series.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="DefaultPath" value="DefaultPath-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Series Search Paths (Semicolon separated)</td>
+                                    <td>Series Search Paths (Semicolon separated) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Series Search Paths (Semicolon separated)" data-tooltip="Semicolon-separated list of folders scanned for existing series folders.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="SearchPaths" value="SearchPaths-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Series Search Trigger Filename</td>
+                                    <td>Series Search Trigger Filename <span class="info-icon" tabindex="0" role="button" aria-label="Help for Series Search Trigger Filename" data-tooltip="Special filename that marks a series folder as needing a scan/conversion pass.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="NeedsConvertFileName" value="NeedsConvertFileName-replace"></td>
                                 </tr>
                                 </tbody>
@@ -701,11 +897,11 @@
                                 </thead>
                                 <tbody>
                                 <tr>
-                                    <td>Uncensored Episodes Regex</td>
+                                    <td>Uncensored Episodes Regex <span class="info-icon" tabindex="0" role="button" aria-label="Help for Uncensored Episodes Regex" data-tooltip="Regular expression used to detect uncensored episode releases in titles.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="UncensoredEpisodeRegex" value="UncensoredEpisodeRegex-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Filter by Custom Language</td>
+                                    <td>Filter by Custom Language <span class="info-icon" tabindex="0" role="button" aria-label="Help for Filter by Custom Language" data-tooltip="When True, the custom language regexes are used as the preferred language instead of English.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="UseCustomLanguage">
                                             <option value="True" <!--UseCustomLanguageTrueSelected-->>True</option>
@@ -714,12 +910,33 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Custom Language (Name) Regex</td>
+                                    <td>Custom Language (Name) Regex <span class="info-icon" tabindex="0" role="button" aria-label="Help for Custom Language (Name) Regex" data-tooltip="Regex matched against release names to detect the preferred custom language.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="CustomLanguageNameRegex" value="CustomLanguageNameRegex-replace"></td>
                                 </tr>
                                 <tr>
-                                    <td>Custom Language (Description) Regex</td>
+                                    <td>Custom Language (Description) Regex <span class="info-icon" tabindex="0" role="button" aria-label="Help for Custom Language (Description) Regex" data-tooltip="Regex matched against the release name plus Nyaa description to detect the preferred custom language.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="CustomLanguageDescriptionRegex" value="CustomLanguageDescriptionRegex-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Use secondary language when no preferred match <span class="info-icon" tabindex="0" role="button" aria-label="Help for Use secondary language when no preferred match" data-tooltip="When True, if no preferred-language release exists for an episode, a release matching the secondary language regex is accepted instead (after the secondary language delay, if set).">ⓘ</span></td>
+                                    <td>
+                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="UseSecondaryLanguageWhenNoPreferred">
+                                            <option value="True" <!--UseSecondaryLanguageWhenNoPreferredTrueSelected-->>True</option>
+                                            <option value="False" <!--UseSecondaryLanguageWhenNoPreferredFalseSelected-->>False</option>
+                                        </select>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td>Secondary language delay (days) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Secondary language delay (days)" data-tooltip="Days that must pass after the newest secondary-language release before it is accepted when no preferred-language release exists. 0 means accept immediately.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="SecondaryLanguageDelayDays" value="SecondaryLanguageDelayDays-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Secondary Language (Name) Regex <span class="info-icon" tabindex="0" role="button" aria-label="Help for Secondary Language (Name) Regex" data-tooltip="Regex matched against release names to detect the secondary language (used only when no preferred match exists).">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="SecondaryLanguageNameRegex" value="SecondaryLanguageNameRegex-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Secondary Language (Description) Regex <span class="info-icon" tabindex="0" role="button" aria-label="Help for Secondary Language (Description) Regex" data-tooltip="Regex matched against the release name plus Nyaa description to detect the secondary language.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="SecondaryLanguageDescriptionRegex" value="SecondaryLanguageDescriptionRegex-replace"></td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -737,7 +954,7 @@
                                 </thead>
                                 <tbody>
                                 <tr>
-                                    <td>Use HWAccel in FFMpeg</td>
+                                    <td>Use HWAccel in FFMpeg <span class="info-icon" tabindex="0" role="button" aria-label="Help for Use HWAccel in FFMpeg" data-tooltip="Enable hardware acceleration for ffmpeg transcoding when the system supports it.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="UseTranscodingHWAccel">
                                             <option value="True" <!--UseTranscodingHWAccelTrueSelected-->>True</option>
@@ -746,7 +963,7 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Scan and optimize existing video files</td>
+                                    <td>Scan and optimize existing video files <span class="info-icon" tabindex="0" role="button" aria-label="Help for Scan and optimize existing video files" data-tooltip="When True, periodically scan existing video files and queue those not already in the preferred codec for re-encoding. When False, the library scan is skipped.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableExistingVideoScanAndOptimize">
                                             <option value="True" <!--EnableExistingVideoScanAndOptimizeTrueSelected-->>True</option>
@@ -755,7 +972,16 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Preferred video codec for optimization</td>
+                                    <td>Extract subtitles after encode <span class="info-icon" tabindex="0" role="button" aria-label="Help for Extract subtitles after encode" data-tooltip="When True, after a successful encode, subtitle streams are extracted to sidecar files next to the video (e.g. Episode.eng.ass). Failures are logged but do not fail the encode.">ⓘ</span></td>
+                                    <td>
+                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="ExtractSubtitlesAfterEncode">
+                                            <option value="True" <!--ExtractSubtitlesAfterEncodeTrueSelected-->>True</option>
+                                            <option value="False" <!--ExtractSubtitlesAfterEncodeFalseSelected-->>False</option>
+                                        </select>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td>Preferred video codec for optimization <span class="info-icon" tabindex="0" role="button" aria-label="Help for Preferred video codec for optimization" data-tooltip="Codec considered already optimized by the scanner and verification (h264 or hevc). Must match the codec produced by the ffmpeg arguments.">ⓘ</span></td>
                                     <td>
                                         <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="PreferredVideoCodec">
                                             <option value="h264" <!--PreferredVideoCodecH264Selected-->>H264 (Compatible with most devices)</option>
@@ -764,8 +990,47 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Output Transcoding FFMpeg Commandline Arguments</td>
+                                    <td>Output Transcoding FFMpeg Commandline Arguments <span class="info-icon" tabindex="0" role="button" aria-label="Help for Output Transcoding FFMpeg Commandline Arguments" data-tooltip="Additional ffmpeg arguments inserted between the input and the output file when transcoding. Only change if you know what you are doing.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="OutputTranscodeCommandLineArguments" value="OutputTranscodeCommandLineArguments-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Verification marker suffix <span class="info-icon" tabindex="0" role="button" aria-label="Help for Verification marker suffix" data-tooltip="Suffix appended to a video filename to create its verification marker file. The marker stores size, mtime, and codec so unchanged files can be skipped.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="VerifiedH264MarkerSuffix" value="VerifiedH264MarkerSuffix-replace"></td>
+                                </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                    <details open class="settings-group">
+                        <summary>Distributed Encoding Workers</summary>
+                        <div class="table-responsive">
+                            <table class="table">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Setting</th>
+                                        <th scope="col">Value</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                <tr>
+                                    <td>Worker claim file name <span class="info-icon" tabindex="0" role="button" aria-label="Help for Worker claim file name" data-tooltip="Name of the claim file written inside each episode temporary folder so multiple machines can coordinate encoding work.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="WorkerClaimFileName" value="WorkerClaimFileName-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Worker claim stale seconds <span class="info-icon" tabindex="0" role="button" aria-label="Help for Worker claim stale seconds" data-tooltip="Seconds without a heartbeat before a worker claim is considered stale and may be taken by another machine.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="WorkerClaimStaleSeconds" value="WorkerClaimStaleSeconds-replace" min="1"></td>
+                                </tr>
+                                <tr>
+                                    <td>Worker ID (empty for auto hostname-pid) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Worker ID (empty for auto hostname-pid)" data-tooltip="Optional fixed identifier for this worker. Leave empty to automatically use hostname-pid.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="WorkerId" value="WorkerId-replace"></td>
+                                </tr>
+                                <tr>
+                                    <td>Worker scan interval (ms) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Worker scan interval (ms)" data-tooltip="How often (in milliseconds) a remote encoder worker scans for pending encode work.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="WorkerScanIntervalMs" value="WorkerScanIntervalMs-replace" min="1000"></td>
+                                </tr>
+                                <tr>
+                                    <td>Worker claim refresh (ms) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Worker claim refresh (ms)" data-tooltip="How often (in milliseconds) the main instance re-reads claim files from disk to update remote encode progress.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="WorkerClaimRefreshMs" value="WorkerClaimRefreshMs-replace" min="500"></td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -775,13 +1040,28 @@
                         <button type="submit" id="update" class="btn-modern">Send settings to the server</button>
                     </div>
                 </form>
-                <div class="help-text">
-                    <h6>The "Output Transcoding FFMpeg Commandline Arguments" setting follows the following usage:</h6>
-                    <h6>FFMpeg -i "filetoConvert" -y OutputTranscodeCommandLineArguments "finalEpisodeName"</h6>
-                    <h6>Only modify this parameter if you know what are you doing.</h6>
-                    <h6>The Preferred video codec must match the codec produced by those arguments (libx264 for H264, libx265 for H265 HEVC). When "Scan and optimize existing video files" is False, the library is not scanned and no verification markers are written for existing files.</h6>
-                    <h6>Minimum download quality skips releases below the chosen tier (default 1080p). If no candidate meets the tier and the newest release for that episode is older than "Override if last detected episode is over (hours) old", the best available release is downloaded anyway. Set the override hours to 0 to never download below the minimum quality.</h6>
+                
+                <div class="actions-row" style="margin-top:1rem; justify-content:flex-start;">
+                    <button type="button" id="openNotesBtn" class="btn-modern btn-secondary-modern">Detailed notes</button>
                 </div>
+
+
+    
+    <!-- Detailed notes modal -->
+    <div id="notesModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="notesModalTitle">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h4 id="notesModalTitle">Detailed settings notes</h4>
+                <button type="button" class="modal-close" id="closeNotesBtn" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <h6>The "Output Transcoding FFMpeg Commandline Arguments" setting follows the following usage:</h6>
+                <h6>FFMpeg -i "filetoConvert" -y OutputTranscodeCommandLineArguments "finalEpisodeName"</h6>
+                <h6>Only modify this parameter if you know what are you doing.</h6>
+                <h6>The Preferred video codec must match the codec produced by those arguments (libx264 for H264, libx265 for H265 HEVC). When "Scan and optimize existing video files" is False, the library is not scanned and no verification markers are written for existing files. The verification marker suffix (default .h264ok) is appended to filenames to store size, mtime and codec so unchanged files can be skipped.</h6>
+                <h6>Minimum download quality skips releases below the chosen tier (default 1080p). If no candidate meets the tier and the newest release for that episode is older than "Override if last detected episode is over (hours) old", the best available release is downloaded anyway. Set the override hours to 0 to never download below the minimum quality.</h6>
+                <h6>Secondary language is used only when Use secondary language when no preferred match is True and no preferred-language candidate exists for the episode. A non-zero Secondary language delay (days) requires the newest secondary-language release to be at least that many days old before it is accepted. Non-preferred downloads receive a .nonpreferred sidecar marker.</h6>
+                <h6>Distributed encoding workers use a claim file (default worker.claim) inside each episode temp folder. Stale claims older than the configured seconds may be taken by another machine. Worker ID is optional; empty uses hostname-pid.</h6>
             </div>
         </div>
     </div>
@@ -964,6 +1244,158 @@
             updateLogs();
             setTimeout(arguments.callee, 300);
         })();
+    
+        // Floating setting popovers (rendered on body so they are never clipped)
+        (function () {
+            var popover = document.createElement('div');
+            popover.className = 'setting-popover';
+            document.body.appendChild(popover);
+
+            var pinnedIcon = null;
+            var hideTimer = null;
+
+            function hidePopover() {
+                popover.classList.remove('visible', 'above', 'below');
+                if (pinnedIcon) {
+                    pinnedIcon.classList.remove('active');
+                    pinnedIcon = null;
+                }
+            }
+
+            function positionPopover(icon) {
+                var rect = icon.getBoundingClientRect();
+                var tip = icon.getAttribute('data-tooltip') || '';
+                popover.textContent = tip;
+
+                // Measure
+                popover.classList.add('visible');
+                var popW = popover.offsetWidth;
+                var popH = popover.offsetHeight;
+                popover.classList.remove('visible');
+
+                var margin = 8;
+                var spaceAbove = rect.top;
+                var spaceBelow = window.innerHeight - rect.bottom;
+                var placeAbove = spaceAbove > popH + 16 || spaceAbove > spaceBelow;
+
+                var top, left;
+                if (placeAbove) {
+                    top = rect.top - popH - 10;
+                    popover.classList.add('above');
+                    popover.classList.remove('below');
+                } else {
+                    top = rect.bottom + 10;
+                    popover.classList.add('below');
+                    popover.classList.remove('above');
+                }
+
+                left = rect.left + (rect.width / 2) - (popW / 2);
+                // Keep inside viewport
+                left = Math.max(margin, Math.min(left, window.innerWidth - popW - margin));
+                top = Math.max(margin, Math.min(top, window.innerHeight - popH - margin));
+
+                popover.style.left = left + 'px';
+                popover.style.top = top + 'px';
+                popover.classList.add('visible');
+            }
+
+            function showFor(icon, pin) {
+                clearTimeout(hideTimer);
+                if (pinnedIcon && pinnedIcon !== icon) {
+                    pinnedIcon.classList.remove('active');
+                }
+                if (pin) {
+                    pinnedIcon = icon;
+                    icon.classList.add('active');
+                }
+                positionPopover(icon);
+            }
+
+            document.querySelectorAll('.info-icon').forEach(function (icon) {
+                icon.addEventListener('mouseenter', function () {
+                    if (!pinnedIcon) showFor(icon, false);
+                });
+                icon.addEventListener('mouseleave', function () {
+                    if (!pinnedIcon) {
+                        hideTimer = setTimeout(hidePopover, 150);
+                    }
+                });
+                icon.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (pinnedIcon === icon) {
+                        hidePopover();
+                    } else {
+                        showFor(icon, true);
+                    }
+                });
+                icon.addEventListener('focus', function () {
+                    if (!pinnedIcon) showFor(icon, false);
+                });
+                icon.addEventListener('blur', function () {
+                    if (!pinnedIcon) {
+                        hideTimer = setTimeout(hidePopover, 150);
+                    }
+                });
+            });
+
+            // Keep popover open while hovering it (so text can be selected)
+            popover.addEventListener('mouseenter', function () {
+                clearTimeout(hideTimer);
+            });
+            popover.addEventListener('mouseleave', function () {
+                if (!pinnedIcon) {
+                    hideTimer = setTimeout(hidePopover, 150);
+                }
+            });
+
+            // Click outside closes a pinned popover
+            document.addEventListener('click', function (e) {
+                if (pinnedIcon && !popover.contains(e.target) && !pinnedIcon.contains(e.target)) {
+                    hidePopover();
+                }
+            });
+
+            // Reposition on resize/scroll if open
+            window.addEventListener('resize', function () {
+                if (popover.classList.contains('visible') && pinnedIcon) {
+                    positionPopover(pinnedIcon);
+                }
+            });
+            window.addEventListener('scroll', function () {
+                if (popover.classList.contains('visible') && pinnedIcon) {
+                    positionPopover(pinnedIcon);
+                }
+            }, true);
+        })();
+
+    
+        // Detailed notes modal
+        (function () {
+            var modal = document.getElementById('notesModal');
+            var openBtn = document.getElementById('openNotesBtn');
+            var closeBtn = document.getElementById('closeNotesBtn');
+            if (!modal || !openBtn) return;
+
+            function openModal() {
+                modal.classList.add('open');
+                document.body.style.overflow = 'hidden';
+            }
+            function closeModal() {
+                modal.classList.remove('open');
+                document.body.style.overflow = '';
+            }
+
+            openBtn.addEventListener('click', openModal);
+            closeBtn.addEventListener('click', closeModal);
+            modal.addEventListener('click', function (e) {
+                if (e.target === modal) closeModal();
+            });
+            document.addEventListener('keydown', function (e) {
+                if (e.key === 'Escape' && modal.classList.contains('open')) closeModal();
+            });
+        })();
+
     </script>
 </body>
 </html>

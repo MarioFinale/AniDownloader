@@ -1,8 +1,10 @@
-﻿using MonoTorrent;
+﻿using System.Net;
+using MonoTorrent;
 using MonoTorrent.Client;
-using MonoTorrent.Client.Tracker;
 using System.Data;
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using static AniDownloaderTerminal.SeriesDownloader.EpisodeToDownload;
 
@@ -43,9 +45,13 @@ namespace AniDownloaderTerminal
                 AutoSaveLoadDhtCache = true,
                 AutoSaveLoadFastResume = true,
                 AutoSaveLoadMagnetLinkMetadata = true,
-                ListenPort = 58123,
-                DhtPort = randPort,
-                MaximumUploadSpeed = 13107200,
+                ListenEndPoints = new Dictionary<string, IPEndPoint>
+                {
+                    { "ipv4", new IPEndPoint(IPAddress.Any, 58123) },
+                    { "ipv6", new IPEndPoint(IPAddress.IPv6Any, 58123) }
+                },
+                DhtEndPoint = new IPEndPoint(IPAddress.Any, randPort),
+                MaximumUploadRate = 13107200,
                 MaximumOpenFiles = 30,
                 MaximumConnections = 400,
                 AllowHaveSuppression = true,
@@ -115,9 +121,14 @@ namespace AniDownloaderTerminal
         }
 
         /// <summary>
-        /// Resumes a single temporary episode folder when it still has a torrent file and a download, seed, or encoded-seed state.
+        /// Resumes a single temporary episode folder when it still has a torrent or magnet file and a download, seed, or encoded-seed state.
         /// </summary>
-        private async Task ResumeOneTempFolderAsync(string seriesPath, string tempDirPath)
+        /// <remarks>
+        /// How it works: looks for {name}.torrent or {name}.magnet. A magnet file contains a single magnet URI.
+        /// The torrent is added from the local file or magnet (no re-download of the .torrent) and started.
+        /// Called on startup and from the periodic scan so a manually dropped folder is picked up while the process is running.
+        /// </remarks>
+        public async Task ResumeOneTempFolderAsync(string seriesPath, string tempDirPath)
         {
             string episodeName = Path.GetFileNameWithoutExtension(tempDirPath).Trim();
             if (string.IsNullOrWhiteSpace(episodeName)) return;
@@ -132,15 +143,19 @@ namespace AniDownloaderTerminal
             }
 
             string torrentFilePath = Path.Combine(tempDirPath, episodeName + ".torrent");
-            if (!File.Exists(torrentFilePath)) return;
+            string magnetFilePath = Path.Combine(tempDirPath, episodeName + ".magnet");
+            bool hasTorrent = File.Exists(torrentFilePath);
+            bool hasMagnet = File.Exists(magnetFilePath);
+            if (!hasTorrent && !hasMagnet) return;
 
             bool wasDownloading = File.Exists(Path.Combine(tempDirPath, "state.Downloading"));
             bool wasSeeding = File.Exists(Path.Combine(tempDirPath, "state.DownloadedSeeding"));
             bool wasEncodedSeeding = File.Exists(Path.Combine(tempDirPath, "state.EncodedSeeding"));
             if (!wasDownloading && !wasSeeding && !wasEncodedSeeding) return;
 
-            // Local path keeps TorrentName non-empty so ratio/time cleanup still applies.
-            EpisodeToDownload episode = new(torrentFilePath, episodeName, seriesPath, episodeNumber);
+            // Local path or magnet keeps TorrentName non-empty so ratio/time cleanup still applies.
+            string sourceIdentifier = hasTorrent ? torrentFilePath : magnetFilePath;
+            EpisodeToDownload episode = new(sourceIdentifier, episodeName, seriesPath, episodeNumber);
             episode.ResumeAsEncodedSeeding = wasEncodedSeeding;
             lock (Episodes)
             {
@@ -150,8 +165,23 @@ namespace AniDownloaderTerminal
 
             try
             {
-                TorrentManager? manager = GetEngineTorrentManagerByPath(torrentFilePath, tempDirPath);
-                manager ??= await engine.AddAsync(torrentFilePath, tempDirPath);
+                TorrentManager? manager = null;
+                if (hasTorrent)
+                {
+                    manager = GetEngineTorrentManagerByPath(torrentFilePath, tempDirPath);
+                    manager ??= await engine.AddAsync(torrentFilePath, tempDirPath);
+                }
+                else
+                {
+                    string magnetUri = File.ReadAllText(magnetFilePath).Trim();
+                    if (string.IsNullOrWhiteSpace(magnetUri)) return;
+                    // Add via MagnetLink so MonoTorrent uses the infohash for metadata files.
+                    // Passing the raw magnet string makes it treat the entire URI as a path component,
+                    // which exceeds filesystem path limits.
+                    MagnetLink magnet = MagnetLink.Parse(magnetUri);
+                    manager = await engine.AddAsync(magnet, tempDirPath);
+                }
+                if (manager == null) return;
                 AttachTorrentEventHandlers(episode, manager);
                 await manager.StartAsync();
 
@@ -204,7 +234,6 @@ namespace AniDownloaderTerminal
             manager.PeerConnected += (o, e) => TorrentConnectionSuccessfulDelegate(e, episode);
             manager.ConnectionAttemptFailed += (o, e) => TorrentConnectionAttemptFailedDelegate(e, episode);
             manager.PieceHashed += (o, e) => TorrentPieceHashedDelegate(e, episode);
-            manager.TrackerManager.AnnounceComplete += (o, e) => TorrentTrackerManagerAnnounceCompleteDelegate(e, episode);
         }
 
 
@@ -228,6 +257,12 @@ namespace AniDownloaderTerminal
             public int Number { get; } = number;
             public Double StatusPercentage { get; set; }
             public string StatusDescription { get; set; } = "Queued for Download";
+            /// <summary>
+            /// True when this episode was chosen from the secondary language because no preferred-language
+            /// release was available. A sidecar marker (finalfile.nonpreferred) is written when the
+            /// video file is finalized.
+            /// </summary>
+            public bool IsNonPreferredLanguage { get; set; }
             /// <summary>
             /// Set when a previous run had already encoded this episode. A later Seeding
             /// transition must restore EncodedSeeding instead of DownloadedSeeding.
@@ -277,8 +312,8 @@ namespace AniDownloaderTerminal
             {
                 if (TorrentManager == null) return 0;
 
-                long uploaded = TorrentManager.Monitor.DataBytesUploaded;
-                long downloaded = TorrentManager.Monitor.DataBytesDownloaded;
+                long uploaded = TorrentManager.Monitor.DataBytesSent;
+                long downloaded = TorrentManager.Monitor.DataBytesReceived;
                 if (downloaded > 0)
                     return (double)uploaded / downloaded;
 
@@ -537,6 +572,7 @@ namespace AniDownloaderTerminal
                     }
                     episode.StatusPercentage = 100;
                 }
+                WriteNonPreferredLanguageMarker(episode);
                 return true;
             }
             catch (Exception ex)
@@ -590,6 +626,158 @@ namespace AniDownloaderTerminal
             {
                 Global.TaskAdmin.Logger.Debug_Log($"IsPreferredCodecVideo probe failed for '{filePath}': {ex.Message}", "IsPreferredCodecVideo");
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// When Settings.ExtractSubtitlesAfterEncode is true, probes the encoded file for subtitle
+        /// streams and extracts each one to an individual external file next to the video.
+        /// Files are named {basename}.{language}.{extension} (language falls back to "und").
+        /// Duplicate languages receive a numeric suffix. Extraction failures are logged but do not
+        /// throw and do not affect the encoded video.
+        /// </summary>
+        public static void ExtractExternalSubtitles(string videoPath)
+        {
+            if (!Settings.ExtractSubtitlesAfterEncode)
+                return;
+            if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
+                return;
+
+            try
+            {
+                using Process probe = new();
+                probe.StartInfo.FileName = "ffprobe";
+                probe.StartInfo.Arguments = $"-v quiet -print_format json -show_streams -select_streams s \"{videoPath}\"";
+                probe.StartInfo.RedirectStandardOutput = true;
+                probe.StartInfo.RedirectStandardError = true;
+                probe.StartInfo.UseShellExecute = false;
+                probe.StartInfo.CreateNoWindow = true;
+                probe.Start();
+                string json = probe.StandardOutput.ReadToEnd();
+                _ = probe.StandardError.ReadToEnd();
+                probe.WaitForExit(15000);
+
+                if (probe.ExitCode != 0 || string.IsNullOrWhiteSpace(json))
+                    return;
+
+                using JsonDocument doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("streams", out JsonElement streams) || streams.ValueKind != JsonValueKind.Array)
+                    return;
+
+                string directory = Path.GetDirectoryName(videoPath) ?? string.Empty;
+                string baseName = Path.GetFileNameWithoutExtension(videoPath);
+                Dictionary<string, int> languageCounts = new();
+
+                int streamIndex = 0;
+                foreach (JsonElement stream in streams.EnumerateArray())
+                {
+                    string codec = "sub";
+                    if (stream.TryGetProperty("codec_name", out JsonElement codecEl) && codecEl.ValueKind == JsonValueKind.String)
+                        codec = codecEl.GetString() ?? "sub";
+
+                    string language = "und";
+                    if (stream.TryGetProperty("tags", out JsonElement tags) && tags.ValueKind == JsonValueKind.Object)
+                    {
+                        if (tags.TryGetProperty("language", out JsonElement langEl) && langEl.ValueKind == JsonValueKind.String)
+                            language = langEl.GetString() ?? "und";
+                    }
+                    language = SanitizeLanguageCode(language);
+
+                    string extension = MapSubtitleCodecToExtension(codec);
+                    if (string.IsNullOrEmpty(extension))
+                    {
+                        streamIndex++;
+                        continue;
+                    }
+
+                    string langKey = language;
+                    if (!languageCounts.ContainsKey(langKey))
+                        languageCounts[langKey] = 0;
+                    int count = languageCounts[langKey]++;
+                    string suffix = count == 0 ? language : $"{language}.{count}";
+
+                    string outputName = $"{baseName}.{suffix}.{extension}";
+                    string outputPath = Path.Combine(directory, outputName);
+
+                    ExtractSingleSubtitleStream(videoPath, streamIndex, outputPath);
+                    streamIndex++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"Subtitle extraction failed for '{videoPath}': {ex.Message}", "ExtractExternalSubtitles");
+            }
+        }
+
+        /// <summary>
+        /// Maps an ffprobe subtitle codec_name to a file extension. Returns empty string for unsupported codecs.
+        /// </summary>
+        private static string MapSubtitleCodecToExtension(string codecName)
+        {
+            string codec = codecName.ToLowerInvariant();
+            if (codec == "ass" || codec == "ssa")
+                return "ass";
+            if (codec == "subrip" || codec == "srt")
+                return "srt";
+            if (codec == "hdmv_pgs_subtitle" || codec == "pgs")
+                return "sup";
+            if (codec == "dvd_subtitle" || codec == "vobsub")
+                return "sub";
+            return "sub";
+        }
+
+        /// <summary>
+        /// Keeps only alphanumeric characters from a language tag so the resulting filename is safe.
+        /// </summary>
+        private static string SanitizeLanguageCode(string language)
+        {
+            if (string.IsNullOrWhiteSpace(language))
+                return "und";
+            StringBuilder sb = new();
+            foreach (char c in language)
+            {
+                if (char.IsLetterOrDigit(c))
+                    sb.Append(char.ToLowerInvariant(c));
+            }
+            string result = sb.ToString();
+            return string.IsNullOrEmpty(result) ? "und" : result;
+        }
+
+        /// <summary>
+        /// Runs ffmpeg to extract one subtitle stream (by relative subtitle index) to the given path.
+        /// Failures are logged; the method does not throw.
+        /// </summary>
+        private static void ExtractSingleSubtitleStream(string videoPath, int subtitleStreamIndex, string outputPath)
+        {
+            try
+            {
+                if (File.Exists(outputPath))
+                    File.Delete(outputPath);
+
+                using Process p = new();
+                p.StartInfo.FileName = "ffmpeg";
+                p.StartInfo.Arguments = $"-i \"{videoPath}\" -map 0:s:{subtitleStreamIndex} -c copy -y \"{outputPath}\"";
+                p.StartInfo.RedirectStandardOutput = true;
+                p.StartInfo.RedirectStandardError = true;
+                p.StartInfo.UseShellExecute = false;
+                p.StartInfo.CreateNoWindow = true;
+                p.Start();
+                _ = p.StandardOutput.ReadToEnd();
+                _ = p.StandardError.ReadToEnd();
+                p.WaitForExit(60000);
+
+                if (p.ExitCode != 0 || !File.Exists(outputPath))
+                {
+                    Global.TaskAdmin.Logger.EX_Log($"Failed to extract subtitle stream {subtitleStreamIndex} from '{videoPath}' to '{outputPath}' (exit {p.ExitCode})", "ExtractSingleSubtitleStream");
+                }
+                else
+                {
+                    Global.TaskAdmin.Logger.Log($"Extracted subtitle stream {subtitleStreamIndex} to '{outputPath}'", "ExtractExternalSubtitles");
+                }
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"Subtitle stream extraction exception for '{videoPath}' stream {subtitleStreamIndex}: {ex.Message}", "ExtractSingleSubtitleStream");
             }
         }
 
@@ -670,6 +858,38 @@ namespace AniDownloaderTerminal
             catch (Exception ex)
             {
                 Global.TaskAdmin.Logger.Debug_Log($"MarkFileAsVerifiedPreferredCodec failed for '{videoPath}': {ex.Message}", "MarkFileAsVerifiedPreferredCodec");
+            }
+        }
+
+        /// <summary>
+        /// Writes a sidecar marker named {video}.nonpreferred next to the finalized episode file
+        /// when the episode was chosen from the secondary (non-preferred) language.
+        /// Best-effort: failures are logged but never throw. Called after the final video exists.
+        /// </summary>
+        public static void WriteNonPreferredLanguageMarker(EpisodeToDownload episode)
+        {
+            if (episode == null || !episode.IsNonPreferredLanguage) return;
+
+            try
+            {
+                foreach (string ext in sourceArray)
+                {
+                    string finalPath = episode.GetEpisodeFilePathWitoutExtension() + ext;
+                    if (!File.Exists(finalPath)) continue;
+
+                    string markerPath = finalPath + ".nonpreferred";
+                    File.WriteAllText(markerPath, "nonpreferred");
+                    Global.TaskAdmin.Logger.Log(
+                        $"Wrote non-preferred language marker for '{episode.Name}' at '{markerPath}'.",
+                        "WriteNonPreferredLanguageMarker");
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log(
+                    $"Failed to write nonpreferred marker for '{episode.Name}': {ex.Message}",
+                    "WriteNonPreferredLanguageMarker");
             }
         }
 
@@ -792,6 +1012,8 @@ namespace AniDownloaderTerminal
                 {
                     if (!IsFileVerifiedPreferredCodec(finalEpisodeName))
                         MarkFileAsVerifiedPreferredCodec(finalEpisodeName);
+                    WriteNonPreferredLanguageMarker(episode);
+                    ExtractExternalSubtitles(finalEpisodeName);
                     return true;
                 }
                 // Incomplete / wrong-codec leftover from a previous crash — remove it so we can
@@ -891,6 +1113,8 @@ namespace AniDownloaderTerminal
             {
                 // Non-MKV output is already the final file; mark it so future scans skip the probe.
                 MarkFileAsVerifiedPreferredCodec(finalEpisodeName);
+                WriteNonPreferredLanguageMarker(episode);
+                ExtractExternalSubtitles(finalEpisodeName);
                 EncodingClaim.Release(tempFolder);
                 return true;
             }
@@ -964,6 +1188,8 @@ namespace AniDownloaderTerminal
 
             // Whether optimized or not, the file is valid preferred-codec at this point.
             MarkFileAsVerifiedPreferredCodec(finalEpisodeName);
+            WriteNonPreferredLanguageMarker(episode);
+            ExtractExternalSubtitles(finalEpisodeName);
             EncodingClaim.Release(tempFolder);
             return true;
         }
@@ -1147,15 +1373,16 @@ namespace AniDownloaderTerminal
 
         private static void TorrentConnectionSuccessfulDelegate(PeerConnectedEventArgs e, EpisodeToDownload episode)
         {
-            Debug.WriteLine($"Episode {episode.Name} Torrent {e.TorrentManager.Torrent.Name} Connection to peer successful: {e.Peer.Uri}");
+            Debug.WriteLine($"Episode {episode.Name} Torrent { e.TorrentManager?.Torrent?.Name} Connection to peer successful: {e.Peer.Uri}");
         }
         private static void TorrentConnectionAttemptFailedDelegate(ConnectionAttemptFailedEventArgs e, EpisodeToDownload episode)
         {
-            Debug.WriteLine($"Episode {episode.Name} Torrent {e.TorrentManager.Torrent.Name} Connection failed: {e.Peer.ConnectionUri} - {e.Reason}");
+            Debug.WriteLine($"Episode {episode.Name} Torrent {e.TorrentManager?.Torrent?.Name} Connection failed: {e.Peer.ConnectionUri} - {e.Reason}");
         }
         private static void TorrentPieceHashedDelegate(PieceHashedEventArgs e, EpisodeToDownload episode)
         {
-            Debug.WriteLine($"Torrent {e.TorrentManager.Torrent.Name} Piece Hashed: {e.PieceIndex} - {(e.HashPassed ? "Pass" : "Fail")}");
+            Debug.WriteLine($"Torrent {e.TorrentManager?.Torrent?.Name} Piece Hashed: {e.PieceIndex} - {(e.HashPassed ? "Pass" : "Fail")}");
+            if (e.TorrentManager == null) return;
             if (!e.TorrentManager.State.Equals(TorrentState.Seeding))
             {
                 lock (episode)
@@ -1164,10 +1391,6 @@ namespace AniDownloaderTerminal
                 }
             }
 
-        }
-        private static void TorrentTrackerManagerAnnounceCompleteDelegate(AnnounceResponseEventArgs e, EpisodeToDownload episode)
-        {
-            Debug.WriteLine($"Episode {episode.Name} Tracker announce: {e.Successful}: {e.Tracker}");
         }
     }
 }

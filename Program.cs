@@ -16,6 +16,7 @@ namespace AniDownloaderTerminal
     {
         private string _currentlyScanningSeries = string.Empty;
         private readonly SeriesDownloader _currentSeriesDownloader = new();
+        private static Program? _instance;
 
         private int _previousLineCount = 0;
         private int _previousWindowHeight = 0;
@@ -29,6 +30,13 @@ namespace AniDownloaderTerminal
 
         public static readonly Settings Settings = new();
         public static readonly Webserver Webserver = new();
+
+        /// <summary>
+        /// Series names that have episodes older than QualityOverrideHours which do not match
+        /// the language filter (preferred, or preferred+secondary when the fallback is enabled).
+        /// Written to language_warnings.txt after each full series scan.
+        /// </summary>
+        public static readonly HashSet<string> LanguageWarningSeries = new(StringComparer.OrdinalIgnoreCase);
 
         [GeneratedRegex(@"\d{1,3}$")]
         private static partial Regex TempFolderEpisodeNumberRegex();
@@ -57,9 +65,21 @@ namespace AniDownloaderTerminal
 
         public Program()
         {
+            _instance = this;
             LoadSeriesTable();
             Console.CursorVisible = false;
         }
+
+        /// <summary>
+        /// Queues a manually prepared episode folder for immediate resume/download.
+        /// Called by the web UI after it has written the .torrent or .magnet and state.Downloading.
+        /// </summary>
+        public static async Task QueueManualResumeAsync(string seriesPath, string tempDirPath)
+        {
+            if (_instance == null) return;
+            await _instance._currentSeriesDownloader.ResumeOneTempFolderAsync(seriesPath, tempDirPath);
+        }
+
 
         public async Task Start()
         {
@@ -278,6 +298,7 @@ namespace AniDownloaderTerminal
                 try
                 {
                     List<Series> seriesInTable = [];
+                    LanguageWarningSeries.Clear();
                     lock (Global.SeriesTable)
                     {
                         foreach (DataRow row in Global.SeriesTable.Rows)
@@ -314,9 +335,18 @@ namespace AniDownloaderTerminal
                             string episodeName = series.Name + " " + episodeNumber.ToString("00");
                             if (_currentSeriesDownloader.Episodes.ContainsKey(episodeName)) continue;
                             _currentSeriesDownloader.AddTorrentToDictionary(episodeToDownload.TorrentUrl, series.Path, episodeName, episodeNumber);
+                            // Mark non-preferred language so a sidecar can be written when the file is finalized.
+                            if (IsNonPreferredLanguage(episodeToDownload.ProbableLang))
+                            {
+                                if (_currentSeriesDownloader.Episodes.TryGetValue(episodeName, out EpisodeToDownload? added))
+                                {
+                                    added.IsNonPreferredLanguage = true;
+                                }
+                            }
                         }
-                    }                      
+                    }
                     seriesInTable.Clear();
+                    WriteLanguageWarningsFile();
 
                     await Task.Run(() =>
                     {
@@ -653,6 +683,21 @@ namespace AniDownloaderTerminal
                 if (!int.TryParse(tempFolderMatch.Value, out int episodeNumber)) continue; //Value can not be null because we guarded against match success.
                 // Skip if episode is already being tracked in the current downloader
                 if (_currentSeriesDownloader.Episodes.ContainsKey(episodeName)) continue;
+
+                // Try to resume a manually dropped torrent or magnet that has a state marker.
+                // ResumeOneTempFolderAsync is a no-op when the required files are missing.
+                try
+                {
+                    Task.Run(() => _currentSeriesDownloader.ResumeOneTempFolderAsync(seriesPath, tempDirPath)).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Global.TaskAdmin.Logger.EX_Log($"Failed to resume temp folder '{tempDirPath}': {ex.Message}", "SearchAndProcessUncompleted");
+                }
+
+                // Re-check after resume attempt; if it was added we are done with this folder.
+                if (_currentSeriesDownloader.Episodes.ContainsKey(episodeName)) continue;
+
                 // Check for episode states to determine if it's downloaded or encoded
                 if (File.Exists(Path.Combine(tempDirPath, "state.DownloadedSeeding")) ||
                     File.Exists(Path.Combine(tempDirPath, "state.ReEncoding")))
@@ -724,9 +769,17 @@ namespace AniDownloaderTerminal
             _currentSeriesDownloader.AddFoundEpisodeToDictionary(episode);
         }
 
+        /// <summary>
+        /// Filters available episodes to those not yet downloaded, applies the language filter
+        /// (preferred language, with optional secondary-language fallback), and selects the best
+        /// candidate per episode using the quality rules. Also records series that have old
+        /// episodes which do not match the language filter into LanguageWarningSeries.
+        /// </summary>
         private static OnlineEpisodeElement[] FilterFoundEpisodes(OnlineEpisodeElement[] episodes, Series series)
         {
-            Dictionary<int, OnlineEpisodeElement> bestEpisodes = [];
+            Dictionary<int, List<OnlineEpisodeElement>> preferredByEpisode = [];
+            Dictionary<int, List<OnlineEpisodeElement>> secondaryByEpisode = [];
+            Dictionary<int, List<OnlineEpisodeElement>> mismatchedByEpisode = [];
             List<OnlineEpisodeElement> preFilteredEpisodes = [];
 
             int[] downloadedEpisodes = series.GetEpisodesDownloaded();
@@ -740,31 +793,285 @@ namespace AniDownloaderTerminal
                 preFilteredEpisodes.Add(episode);
             }
 
+            int minimumQualityRank = GetQualityRank(Settings.MinimumDownloadQuality);
+            ulong overrideHours = Settings.QualityOverrideHours;
+            bool useCustom = Settings.UseCustomLanguage;
+            bool useSecondaryFallback = Settings.UseSecondaryLanguageWhenNoPreferred;
+
             foreach (OnlineEpisodeElement episode in preFilteredEpisodes)
             {
                 if (episode.ProbableEpNumber == null || episode.ProbableLang == Lang.RAW) continue;
                 episode.ProbableLang = episode.ProbableLang == Lang.Undefined ? episode.GetProbableLanguage() : episode.ProbableLang;
-                if (Settings.UseCustomLanguage)
+
+                int epNum = (int)episode.ProbableEpNumber;
+                bool isPreferred = IsPreferredLanguage(episode.ProbableLang, useCustom);
+                bool isSecondary = IsSecondaryLanguage(episode.ProbableLang);
+
+                if (isPreferred)
                 {
-                    if (episode.ProbableLang != Lang.Custom && episode.ProbableLang != Lang.CustomAndEng) continue;
+                    if (!preferredByEpisode.TryGetValue(epNum, out List<OnlineEpisodeElement>? list))
+                    {
+                        list = [];
+                        preferredByEpisode[epNum] = list;
+                    }
+                    list.Add(episode);
+                }
+                else if (isSecondary && useSecondaryFallback)
+                {
+                    if (!secondaryByEpisode.TryGetValue(epNum, out List<OnlineEpisodeElement>? list))
+                    {
+                        list = [];
+                        secondaryByEpisode[epNum] = list;
+                    }
+                    list.Add(episode);
                 }
                 else
                 {
-                    if (episode.ProbableLang != Lang.Eng) continue;
-                }               
-
-                int epNum = (int)episode.ProbableEpNumber;
-
-                if (!bestEpisodes.TryAdd(epNum, episode))
-                {
-                    if (episode.SizeMiB > bestEpisodes[epNum].SizeMiB || Global.TrySelectUncensoredEpisode(episode, bestEpisodes[epNum]) == episode)
+                    // Language mismatch (not preferred and not accepted secondary).
+                    if (!mismatchedByEpisode.TryGetValue(epNum, out List<OnlineEpisodeElement>? list))
                     {
-                        bestEpisodes[epNum] = episode;
+                        list = [];
+                        mismatchedByEpisode[epNum] = list;
                     }
+                    list.Add(episode);
                 }
             }
 
-            return [.. bestEpisodes.Values];
+            // Record warnings: any mismatched episode whose newest candidate is older than the override.
+            foreach (KeyValuePair<int, List<OnlineEpisodeElement>> pair in mismatchedByEpisode)
+            {
+                if (HasOldCandidate(pair.Value, overrideHours))
+                {
+                    LanguageWarningSeries.Add(series.Name);
+                    break; // one series warning is enough
+                }
+            }
+
+            List<OnlineEpisodeElement> selected = [];
+            HashSet<int> episodeNumbers = [];
+            foreach (int epNum in preferredByEpisode.Keys) episodeNumbers.Add(epNum);
+            foreach (int epNum in secondaryByEpisode.Keys) episodeNumbers.Add(epNum);
+
+            foreach (int epNum in episodeNumbers)
+            {
+                List<OnlineEpisodeElement>? pool = null;
+                bool usedSecondary = false;
+                if (preferredByEpisode.TryGetValue(epNum, out List<OnlineEpisodeElement>? preferred) && preferred.Count > 0)
+                {
+                    pool = preferred;
+                }
+                else if (useSecondaryFallback && secondaryByEpisode.TryGetValue(epNum, out List<OnlineEpisodeElement>? secondary) && secondary.Count > 0)
+                {
+                    if (ShouldAcceptSecondaryAfterDelay(secondary, Settings.SecondaryLanguageDelayDays))
+                    {
+                        pool = secondary;
+                        usedSecondary = true;
+                    }
+                    // else: secondary exists but has not aged enough; wait for the delay.
+                }
+
+                if (pool == null) continue;
+
+                OnlineEpisodeElement? chosen = SelectBestCandidate(pool, minimumQualityRank, overrideHours);
+                if (chosen != null)
+                {
+                    if (usedSecondary)
+                    {
+                        // Ensure the marker logic sees it as non-preferred even if detection was mixed.
+                        // ProbableLang is already Secondary*.
+                        if (Settings.SecondaryLanguageDelayDays > 0)
+                        {
+                            Global.TaskAdmin.Logger.Log(
+                                $"Secondary language fallback accepted for episode {epNum} after delay of {Settings.SecondaryLanguageDelayDays} days.",
+                                "FilterFoundEpisodes");
+                        }
+                    }
+                    selected.Add(chosen);
+                }
+            }
+
+            return [.. selected];
+        }
+
+        /// <summary>
+        /// True when the language matches the preferred filter (Custom* when UseCustomLanguage,
+        /// otherwise Eng).
+        /// </summary>
+        private static bool IsPreferredLanguage(Lang lang, bool useCustom)
+        {
+            if (useCustom)
+            {
+                return lang == Lang.Custom || lang == Lang.CustomAndEng;
+            }
+            return lang == Lang.Eng;
+        }
+
+        /// <summary>
+        /// True when the language is the secondary language (Secondary or SecondaryAndEng).
+        /// </summary>
+        private static bool IsSecondaryLanguage(Lang lang)
+        {
+            return lang == Lang.Secondary || lang == Lang.SecondaryAndEng;
+        }
+
+        /// <summary>
+        /// True when secondary-language candidates may be used: either the delay is zero
+        /// or the newest secondary candidate is at least SecondaryLanguageDelayDays old.
+        /// </summary>
+        private static bool ShouldAcceptSecondaryAfterDelay(List<OnlineEpisodeElement> secondaryCandidates, ulong delayDays)
+        {
+            if (delayDays == 0) return true;
+            if (secondaryCandidates.Count == 0) return false;
+
+            DateTime? newest = null;
+            foreach (OnlineEpisodeElement candidate in secondaryCandidates)
+            {
+                if (candidate.PublishDate.HasValue && (!newest.HasValue || candidate.PublishDate.Value > newest.Value))
+                {
+                    newest = candidate.PublishDate;
+                }
+            }
+
+            if (!newest.HasValue) return false;
+            TimeSpan age = DateTime.Now - newest.Value;
+            return age.TotalDays >= delayDays;
+        }
+
+        /// <summary>
+        /// True when the episode was selected from a non-preferred language (secondary fallback).
+        /// </summary>
+        private static bool IsNonPreferredLanguage(Lang lang)
+        {
+            return IsSecondaryLanguage(lang);
+        }
+
+        /// <summary>
+        /// True when the newest candidate in the list is older than overrideHours (and override is enabled).
+        /// </summary>
+        private static bool HasOldCandidate(List<OnlineEpisodeElement> candidates, ulong overrideHours)
+        {
+            if (overrideHours == 0 || candidates.Count == 0) return false;
+
+            DateTime? newest = null;
+            foreach (OnlineEpisodeElement candidate in candidates)
+            {
+                if (candidate.PublishDate.HasValue && (!newest.HasValue || candidate.PublishDate.Value > newest.Value))
+                {
+                    newest = candidate.PublishDate;
+                }
+            }
+
+            if (!newest.HasValue) return false;
+            TimeSpan age = DateTime.Now - newest.Value;
+            return age.TotalHours >= overrideHours;
+        }
+
+        /// <summary>
+        /// Writes the current LanguageWarningSeries set to language_warnings.txt in the executable directory.
+        /// One series name per line. Empty file when there are no warnings.
+        /// </summary>
+        private static void WriteLanguageWarningsFile()
+        {
+            try
+            {
+                string warningPath = Path.Join(Global.Exepath, "language_warnings.txt");
+                string[] lines = [.. LanguageWarningSeries.OrderBy(s => s, StringComparer.OrdinalIgnoreCase)];
+                File.WriteAllLines(warningPath, lines);
+                Global.TaskAdmin.Logger.Log(
+                    $"Wrote {lines.Length} language-warning series to '{warningPath}'.",
+                    "WriteLanguageWarningsFile");
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log(
+                    $"Failed to write language_warnings.txt: {ex.Message}",
+                    "WriteLanguageWarningsFile");
+            }
+        }
+
+        /// <summary>
+        /// Chooses the best release for an episode that meets the minimum quality, or the best
+        /// available release when the newest candidate is older than the quality override hours.
+        /// </summary>
+        private static OnlineEpisodeElement? SelectBestCandidate(List<OnlineEpisodeElement> candidates, int minimumQualityRank, ulong overrideHours)
+        {
+            if (candidates.Count == 0) return null;
+
+            List<OnlineEpisodeElement> meetingQuality = [];
+            foreach (OnlineEpisodeElement candidate in candidates)
+            {
+                if (GetQualityRank(candidate.ProbableRes) >= minimumQualityRank)
+                {
+                    meetingQuality.Add(candidate);
+                }
+            }
+
+            List<OnlineEpisodeElement> pool = meetingQuality;
+            if (pool.Count == 0)
+            {
+                if (overrideHours == 0) return null;
+
+                DateTime? newest = null;
+                foreach (OnlineEpisodeElement candidate in candidates)
+                {
+                    if (candidate.PublishDate.HasValue && (!newest.HasValue || candidate.PublishDate.Value > newest.Value))
+                    {
+                        newest = candidate.PublishDate;
+                    }
+                }
+
+                if (!newest.HasValue) return null;
+                TimeSpan age = DateTime.Now - newest.Value;
+                if (age.TotalHours < overrideHours) return null;
+
+                pool = candidates;
+                Global.TaskAdmin.Logger.Log(
+                    $"Quality override: accepting below-minimum quality for episode {candidates[0].ProbableEpNumber} after {age.TotalHours:F0} hours.",
+                    "SelectBestCandidate");
+            }
+
+            OnlineEpisodeElement best = pool[0];
+            for (int i = 1; i < pool.Count; i++)
+            {
+                OnlineEpisodeElement candidate = pool[i];
+                if (IsBetterCandidate(candidate, best))
+                {
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Returns true when the candidate is a better choice than the current best
+        /// (higher quality, then uncensored preference, then larger size).
+        /// </summary>
+        private static bool IsBetterCandidate(OnlineEpisodeElement candidate, OnlineEpisodeElement current)
+        {
+            int candidateRank = GetQualityRank(candidate.ProbableRes);
+            int currentRank = GetQualityRank(current.ProbableRes);
+            if (candidateRank > currentRank) return true;
+            if (candidateRank < currentRank) return false;
+
+            if (Global.TrySelectUncensoredEpisode(candidate, current) == candidate) return true;
+            if (candidate.SizeMiB > current.SizeMiB) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Maps a normalized quality string to a rank. Higher numbers are better.
+        /// </summary>
+        private static int GetQualityRank(string quality)
+        {
+            if (string.IsNullOrWhiteSpace(quality)) return 0;
+            string normalized = quality.Trim();
+            if (string.Equals(normalized, "4K", StringComparison.OrdinalIgnoreCase)) return 5;
+            if (string.Equals(normalized, "2K", StringComparison.OrdinalIgnoreCase)) return 4;
+            if (string.Equals(normalized, "1080p", StringComparison.OrdinalIgnoreCase)) return 3;
+            if (string.Equals(normalized, "720p", StringComparison.OrdinalIgnoreCase)) return 2;
+            if (string.Equals(normalized, "480p", StringComparison.OrdinalIgnoreCase)) return 1;
+            if (string.Equals(normalized, "<480p", StringComparison.OrdinalIgnoreCase)) return 0;
+            return 0;
         }
 
         public static void SetUpdateEpisodesStatusTable(SeriesDownloader.EpisodeToDownload episodeElement)
