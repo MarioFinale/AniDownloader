@@ -12,6 +12,7 @@ AniDownloader is a terminal-based application for automatically managing anime s
 - **Continuous Operation**: Runs continuously, suitable for daemon operation under Linux.
 - **Torrent-Based**: Uses torrents for file transfers, not direct downloads.
 - **Intelligent Filtering**: Filters episodes based on criteria such as file size, age, and language. Preferred language is used when available; secondary language can be accepted after an optional delay in days when no preferred release exists.
+- **Preferred container**: Encoded files are written as MKV (default) or MP4 according to the PreferredContainer setting. The web UI exposes the choice.
 - **Selective Episode Handling**: Detects and downloads the highest quality version of each episode that includes the required subtitle language.
 - **Efficient Resource Management**: Limits bandwidth and request rate to avoid source website rate limits.
 - **Transcoding Support**: Automatically transcodes downloaded episodes to a smaller, device-compatible format using `ffmpeg`.
@@ -22,7 +23,7 @@ AniDownloader is a terminal-based application for automatically managing anime s
 
 ## Requirements
 
-- **.NET 8**: AniDownloader requires .NET 10, which can be installed from the official [Microsoft .NET website](https://dotnet.microsoft.com/download/dotnet/8.0).
+- **.NET 10**: AniDownloader requires .NET 10, which can be installed from the official [Microsoft .NET website](https://dotnet.microsoft.com/download/dotnet/10.0).
 - **FFmpeg**: Ensure FFmpeg is installed on your system for transcoding functionality. Installation instructions can be found at [FFmpeg.org](https://ffmpeg.org/).
 - **mkvmerge**: If you use MKV as a container. Used to optimize MKV files for quick seeking/streaming. Check [The MKVToolNix website](https://mkvtoolnix.org/) for more info about this tool.
 

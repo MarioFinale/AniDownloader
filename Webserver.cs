@@ -352,6 +352,17 @@ namespace AniDownloaderTerminal
                     pageData = pageData.Replace("<!--PreferredVideoCodecH264Selected-->", "selected");
                     pageData = pageData.Replace("<!--PreferredVideoCodecHevcSelected-->", "");
                 }
+                string preferredContainer = Settings.PreferredContainer?.Trim().ToLowerInvariant() ?? "mkv";
+                if (preferredContainer == "mp4")
+                {
+                    pageData = pageData.Replace("<!--PreferredContainerMp4Selected-->", "selected");
+                    pageData = pageData.Replace("<!--PreferredContainerMkvSelected-->", "");
+                }
+                else
+                {
+                    pageData = pageData.Replace("<!--PreferredContainerMkvSelected-->", "selected");
+                    pageData = pageData.Replace("<!--PreferredContainerMp4Selected-->", "");
+                }
 
                 string minimumQuality = Settings.NormalizeMinimumDownloadQuality(Settings.MinimumDownloadQuality);
                 pageData = pageData.Replace("<!--MinimumDownloadQualityLt480Selected-->", minimumQuality == "<480p" ? "selected" : "");

@@ -3,6 +3,7 @@ using MonoTorrent;
 using MonoTorrent.Client;
 using System.Data;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -14,17 +15,18 @@ namespace AniDownloaderTerminal
     {
         public Dictionary<string, EpisodeToDownload> Episodes = [];
         private readonly ClientEngine engine;
-        private bool CurrentlyEncodingVideoDurationFound = false;
-        private TimeSpan CurrentlyEncodingVideoDuration = new();
-        private TimeSpan CurrentlyEncodingVideoPosition = new();
-        private bool CurrentlyEncodingFrameCountFound = false;
-        private bool CurrentlyEncodingVideoStreamFound = false;
-        private ulong CurrentlyEncodingVideoTotalFrames = 0;
-        private DateTime _lastClaimProgressWriteUtc = DateTime.MinValue;
         private static readonly string[] sourceArray = [".mp4", ".mkv"];
 
-        [GeneratedRegex("Stream #0:0:(\\w{1,20})* Video:")]
-        private static partial Regex FFmpegStreamZeroRegex();
+        /// <summary>
+        /// Line in the verification marker that records a passed completeness check.
+        /// </summary>
+        private const string CompleteEncodeMarkerLine = "complete=true";
+
+        /// <summary>
+        /// Seconds between claim heartbeats while ffmpeg or mkvmerge runs. Same cadence as EncoderWorker.
+        /// </summary>
+        private const int ClaimHeartbeatIntervalSeconds = 2;
+
         [GeneratedRegex("frame=\\s*(\\d+)")]
         private static partial Regex FFmpegFrameRegex();
         [GeneratedRegex(@"(Duration: )([0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{2})")]
@@ -475,28 +477,12 @@ namespace AniDownloaderTerminal
                         continue;
                     }
 
-                    int episodeNumber = episode.Number;
+                    string? sourceFile = FindSourceFile(episode, tempPath);
+                    if (sourceFile == null) continue;
 
-                    // Regex with word boundary for better accuracy
-                    Regex episodeNumberRegex = new($@"\b{episodeNumber}\d{{0,2}}\b", RegexOptions.Compiled);
-
-                    // Fetch all candidate files
-                    var candidateFiles = Directory
-                        .GetFiles(tempPath, "*", SearchOption.AllDirectories)
-                        .Where(file => sourceArray.Contains(Path.GetExtension(file)?.ToLowerInvariant()))
-                        .ToList();
-
-                    // Sort based on regex match and closest number
-                    var sortedFiles = candidateFiles
-                        .OrderByDescending(file => episodeNumberRegex.IsMatch(Path.GetFileNameWithoutExtension(file)))
-                        .ThenBy(file => Math.Abs(GetLastNumber(Path.GetFileNameWithoutExtension(file)) - episodeNumber))
-                        .ToList();
-
-                    if (sortedFiles.Count == 0) continue;
-
-                    if (!ConvertFile(episode, sortedFiles[0]))
+                    if (!ConvertFile(episode, sourceFile))
                     {
-                        Global.TaskAdmin.Logger.EX_Log($"ConvertFile returned False for: {episode.Name}. File: {sortedFiles[0]}", "StartConversions");
+                        Global.TaskAdmin.Logger.EX_Log($"ConvertFile returned False for: {episode.Name}. File: {sourceFile}", "StartConversions");
                         continue;
                     }
 
@@ -515,43 +501,36 @@ namespace AniDownloaderTerminal
         }
 
         /// <summary>
-        /// If a remote worker already wrote state.EncodedFound / EncodedSeeding or a verified
-        /// (or probe-confirmed preferred-codec) final file exists, promote the in-memory episode so it
-        /// shows 100% and is eligible for CleanEncodedFiles instead of sitting at 0% as
-        /// DownloadedSeeding forever. Also re-marks the file if the verification sidecar was lost.
-
+        /// Promotes an episode whose final file is already a complete encode (finished by a remote worker
+        /// or a previous run) so it shows 100% and is eligible for CleanEncodedFiles instead of sitting
+        /// at 0% as DownloadedSeeding forever.
         /// </summary>
+        /// <remarks>
+        /// How it works: a state.Encoded* file or a codec probe alone is not trusted, because an interrupted
+        /// encode leaves both behind. The final file must pass EncodeVerification.IsFinalEncodeComplete
+        /// against the source. A stale claim from an encoder that is gone is released. When the folder
+        /// says encoded but the final file is missing or incomplete, the episode stays DownloadedSeeding
+        /// and its state file is rewritten so it is encoded again.
+        /// </remarks>
         private static bool TryAdoptWorkerCompletedEncode(EpisodeToDownload episode, string tempPath)
         {
             try
             {
-                bool diskEncoded =
-                    File.Exists(Path.Combine(tempPath, "state.EncodedFound")) ||
-                    File.Exists(Path.Combine(tempPath, "state.EncodedSeeding"));
+                bool diskEncoded = EncodingClaim.HasFinishedEncodeState(tempPath);
 
-                bool goodFinal = false;
-                foreach (string ext in sourceArray)
+                if (EncodingClaim.IsAbandonedEncode(tempPath))
                 {
-                    string finalPath = episode.GetEpisodeFilePathWitoutExtension() + ext;
-                    if (!File.Exists(finalPath)) continue;
-
-                    if (IsFileVerifiedPreferredCodec(finalPath))
-                    {
-                        goodFinal = true;
-                        break;
-                    }
-                    // Marker missing or stale (mtime changed by media scanners, NFS, etc.)
-                    // — probe once and re-create the marker if it really is the preferred codec.
-                    if (IsPreferredCodecVideo(finalPath))
-                    {
-                        MarkFileAsVerifiedPreferredCodec(finalPath);
-                        goodFinal = true;
-                        break;
-                    }
+                    Global.TaskAdmin.Logger.Log($"Releasing the claim of an interrupted encode for '{episode.Name}'.", "TryAdoptWorkerCompletedEncode");
+                    EncodingClaim.ReleaseAbandoned(tempPath);
                 }
 
-                if (!diskEncoded && !goodFinal)
+                string? sourceFile = FindSourceFile(episode, tempPath);
+                if (!HasCompleteFinalEncode(episode, sourceFile))
+                {
+                    if (diskEncoded)
+                        ResetIncompleteEncode(episode, "the state file says encoded but the final file is missing or incomplete");
                     return false;
+                }
 
                 lock (episode)
                 {
@@ -581,6 +560,91 @@ namespace AniDownloaderTerminal
                     $"TryAdoptWorkerCompletedEncode failed for '{episode.Name}': {ex.Message}",
                     "StartConversions");
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Finds the source video for an episode inside its .temp folder. Returns null when no video is left.
+        /// </summary>
+        /// <remarks>
+        /// How it works: prefers files whose name contains the episode number as a whole word, then the
+        /// file whose trailing number is closest to the episode number.
+        /// </remarks>
+        private static string? FindSourceFile(EpisodeToDownload episode, string tempPath)
+        {
+            if (!Directory.Exists(tempPath))
+                return null;
+
+            int episodeNumber = episode.Number;
+
+            // Regex with word boundary for better accuracy
+            Regex episodeNumberRegex = new($@"\b{episodeNumber}\d{{0,2}}\b", RegexOptions.Compiled);
+
+            // Fetch all candidate files
+            List<string> candidateFiles = Directory
+                .GetFiles(tempPath, "*", SearchOption.AllDirectories)
+                .Where(file => sourceArray.Contains(Path.GetExtension(file)?.ToLowerInvariant()))
+                .ToList();
+
+            // Sort based on regex match and closest number
+            List<string> sortedFiles = candidateFiles
+                .OrderByDescending(file => episodeNumberRegex.IsMatch(Path.GetFileNameWithoutExtension(file)))
+                .ThenBy(file => Math.Abs(GetLastNumber(Path.GetFileNameWithoutExtension(file)) - episodeNumber))
+                .ToList();
+
+            if (sortedFiles.Count == 0)
+                return null;
+
+            return sortedFiles[0];
+        }
+
+        /// <summary>
+        /// True when the episode's final file exists with one of the output extensions and is a complete
+        /// encode of <paramref name="sourceFile"/>.
+        /// </summary>
+        private static bool HasCompleteFinalEncode(EpisodeToDownload episode, string? sourceFile)
+        {
+            foreach (string extension in sourceArray)
+            {
+                string finalPath = episode.GetEpisodeFilePathWitoutExtension() + extension;
+                if (EncodeVerification.IsFinalEncodeComplete(finalPath, sourceFile))
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// True when CleanEncodedFiles may delete the episode's .temp folder: the folder is gone, holds no
+        /// source video, or the final file is a complete encode of that source.
+        /// </summary>
+        private static bool IsSourceSafeToClean(EpisodeToDownload episode)
+        {
+            string tempPath = episode.GetTempDownloadPath();
+            if (!Directory.Exists(tempPath))
+                return true;
+
+            string? sourceFile = FindSourceFile(episode, tempPath);
+            if (sourceFile == null)
+                return true;
+
+            return HasCompleteFinalEncode(episode, sourceFile);
+        }
+
+        /// <summary>
+        /// Moves an episode whose encode did not finish back to DownloadedSeeding so StartConversions
+        /// encodes it again. The source inside the .temp folder is kept.
+        /// </summary>
+        private static void ResetIncompleteEncode(EpisodeToDownload episode, string reason)
+        {
+            Global.TaskAdmin.Logger.Log($"Re-queueing '{episode.Name}' for encoding: {reason}.", "ResetIncompleteEncode");
+            lock (episode)
+            {
+                // Otherwise a resumed torrent would flip the episode back to EncodedSeeding.
+                episode.ResumeAsEncodedSeeding = false;
+                episode.SetState(State.DownloadedSeeding);
+                episode.StatusDescription = "Downloaded-Seeding (encode incomplete)";
+                episode.StatusPercentage = 100;
             }
         }
 
@@ -833,13 +897,44 @@ namespace AniDownloaderTerminal
         }
 
         /// <summary>
+        /// True when the verification marker is valid for the current file and also records that the
+        /// file passed the completeness check against its source. Markers written by earlier versions
+        /// only checked the codec, and were also written for truncated files, so they do not count.
+        /// </summary>
+        public static bool IsFileVerifiedCompleteEncode(string videoPath)
+        {
+            if (!IsFileVerifiedPreferredCodec(videoPath))
+                return false;
+
+            string markerPath = videoPath + Settings.VerifiedH264MarkerSuffix;
+            try
+            {
+                foreach (string line in File.ReadLines(markerPath))
+                {
+                    if (line.Trim().Equals(CompleteEncodeMarkerLine, StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            }
+            catch (IOException ex)
+            {
+                Global.TaskAdmin.Logger.Debug_Log($"IsFileVerifiedCompleteEncode could not read '{markerPath}', treating the file as unverified: {ex.Message}", "IsFileVerifiedCompleteEncode");
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Writes (or overwrites) a small sidecar marker next to the video that records
         /// its current size, UTC last-write time, and the preferred codec. Subsequent scans
         /// can then skip the expensive ffprobe call as long as the file has not been replaced
         /// or modified and the preferred codec has not changed.
         /// Best-effort: failures are logged but never throw.
         /// </summary>
-        public static void MarkFileAsVerifiedPreferredCodec(string videoPath)
+        /// <param name="encodeCompletenessVerified">
+        /// True only when the file was also checked to cover its whole source. Recorded so
+        /// IsFileVerifiedCompleteEncode can trust the marker without probing again.
+        /// </param>
+        public static void MarkFileAsVerifiedPreferredCodec(string videoPath, bool encodeCompletenessVerified = false)
         {
             if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
                 return;
@@ -853,6 +948,8 @@ namespace AniDownloaderTerminal
                     $"size={fi.Length}{Environment.NewLine}" +
                     $"mtime={fi.LastWriteTimeUtc.Ticks}{Environment.NewLine}" +
                     $"codec={preferred}{Environment.NewLine}";
+                if (encodeCompletenessVerified)
+                    content += CompleteEncodeMarkerLine + Environment.NewLine;
                 File.WriteAllText(markerPath, content);
             }
             catch (Exception ex)
@@ -917,6 +1014,15 @@ namespace AniDownloaderTerminal
                 {
                     if (!pair.Value.EpisodeState.Equals(EpisodeToDownload.State.EncodedSeeding) && !pair.Value.EpisodeState.Equals(EpisodeToDownload.State.EncodedFound)) continue;
                     EpisodeToDownload episode = pair.Value;
+
+                    // Never delete the source of an encode that did not finish. An interrupted encode can
+                    // leave state.Encoded* and a truncated final file behind.
+                    if (!IsSourceSafeToClean(episode))
+                    {
+                        ResetIncompleteEncode(episode, "the final file is missing or incomplete, so the source is kept");
+                        continue;
+                    }
+
                     TimeSpan spannedTime = DateTime.Now - episode.StateTime;
 
                     // Worker-finished (or found-on-disk) encodes have no torrent to seed.
@@ -996,30 +1102,35 @@ namespace AniDownloaderTerminal
         }
 
 
+        /// <summary>
+        /// Encodes the source of an episode to its final file. Returns true only when the final file is a
+        /// complete encode. The source inside the .temp folder is never deleted here.
+        /// </summary>
+        /// <remarks>
+        /// How it works: ffmpeg writes to an in-progress name that no scanner treats as a video. After a
+        /// clean exit the output is checked against the source duration, optionally optimized with
+        /// mkvmerge, and renamed to the final name as the last step. An interrupted run therefore leaves
+        /// only an in-progress file, which the next run deletes.
+        /// </remarks>
         public bool ConvertFile(EpisodeToDownload episode, string filetoConvert)
         {
-            string extensionToUse = Path.GetExtension(filetoConvert);
+            string extensionToUse = Settings.GetPreferredContainerExtension();
             if (!File.Exists(filetoConvert))
                 return false;
             string finalEpisodeName = episode.GetEpisodeFilePathWitoutExtension() + extensionToUse;
             string tempFolder = episode.GetTempDownloadPath();
 
-            if (File.Exists(finalEpisodeName))
+            // Another instance (or a previous run) already produced a complete final.
+            // Skip re-encoding and let the caller advance the episode state.
+            if (EncodeVerification.IsFinalEncodeComplete(finalEpisodeName, filetoConvert))
             {
-                // Another instance (or a previous run) already produced a verified final.
-                // Skip re-encoding and let the caller advance the episode state.
-                if (IsFileVerifiedPreferredCodec(finalEpisodeName) || IsPreferredCodecVideo(finalEpisodeName))
-                {
-                    if (!IsFileVerifiedPreferredCodec(finalEpisodeName))
-                        MarkFileAsVerifiedPreferredCodec(finalEpisodeName);
-                    WriteNonPreferredLanguageMarker(episode);
-                    ExtractExternalSubtitles(finalEpisodeName);
-                    return true;
-                }
-                // Incomplete / wrong-codec leftover from a previous crash — remove it so we can
-                // write a clean result. The original source inside the .temp folder is left intact.
-                try { File.Delete(finalEpisodeName); } catch { /* best-effort */ }
+                WriteNonPreferredLanguageMarker(episode);
+                ExtractExternalSubtitles(finalEpisodeName);
+                return true;
             }
+
+            // A claim left by an encoder that is no longer running (crash, service stop) must not block the retry.
+            EncodingClaim.ReleaseAbandoned(tempFolder);
 
             // Claim this episode so remote workers skip it. If someone else already holds
             // a fresh claim, abort and let StartConversions show remote progress instead.
@@ -1029,12 +1140,26 @@ namespace AniDownloaderTerminal
                 return false;
             }
 
-            string args = string.Empty;
+            // The claim is ours, so a file at the final name is output of an interrupted or wrong-codec
+            // encode, and in-progress files are leftovers. The source inside the .temp folder is kept.
+            if (File.Exists(finalEpisodeName))
+            {
+                Global.TaskAdmin.Logger.Log($"Removing incomplete or wrong-codec output '{finalEpisodeName}' before re-encoding.", "ConvertFile");
+                EncodeVerification.DeleteEncoderOutput(finalEpisodeName);
+            }
+            EncodeVerification.DeleteLeftoverWorkFiles(finalEpisodeName);
+
+            string inProgressName = EncodeVerification.GetInProgressPath(finalEpisodeName);
+            string args = "-nostdin -progress pipe:1 ";
             if (Settings.UseTranscodingHWAccel)
             {
-                args = "-hwaccel auto ";
+                args += "-hwaccel auto ";
             }
-            args += "-i \"" + filetoConvert + "\" -y " + Settings.OutputTranscodeCommandLineArguments + " \"" + finalEpisodeName + "\"";
+            // A container option is required because the in-progress name has no video extension to infer it
+            // from. One already set with -f in OutputTranscodeCommandLineArguments is kept as it is.
+            args += "-i \"" + filetoConvert + "\" -y " + Settings.OutputTranscodeCommandLineArguments
+                + EncodeVerification.GetContainerArgument(Settings.OutputTranscodeCommandLineArguments, extensionToUse)
+                + " \"" + inProgressName + "\"";
             lock (episode)
             {
                 episode.SetState(EpisodeToDownload.State.ReEncoding);
@@ -1042,7 +1167,12 @@ namespace AniDownloaderTerminal
                 episode.StatusDescription = "Re-Encoding";
             }
 
+            // Duration from ffprobe so progress does not depend on parsing the stderr banner.
+            double? sourceSeconds = EncodeVerification.ProbeDurationSeconds(filetoConvert);
+            EncodeProgressTracker progressTracker = new(sourceSeconds ?? 0);
+
             bool ffmpegOk = false;
+            Timer claimHeartbeat = StartClaimHeartbeat(tempFolder, progressTracker, "Encoding");
             try
             {
                 using Process p = new();
@@ -1052,13 +1182,8 @@ namespace AniDownloaderTerminal
                 p.StartInfo.RedirectStandardError = true;
                 p.StartInfo.RedirectStandardOutput = true;
                 p.StartInfo.CreateNoWindow = true;
-                p.OutputDataReceived += (o, e) => EncoderDataRecievedEventHandlerDelegate(e, episode);
-                p.ErrorDataReceived += (o, e) => EncoderDataRecievedEventHandlerDelegate(e, episode);
-                CurrentlyEncodingVideoDurationFound = false;
-                CurrentlyEncodingVideoDuration = new TimeSpan(0);
-                CurrentlyEncodingVideoPosition = new TimeSpan(0);
-                CurrentlyEncodingFrameCountFound = false;
-                CurrentlyEncodingVideoTotalFrames = 0;
+                p.OutputDataReceived += (o, e) => FFmpegOutputReceived(e, episode, progressTracker);
+                p.ErrorDataReceived += (o, e) => FFmpegOutputReceived(e, episode, progressTracker);
                 p.Start();
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
@@ -1080,68 +1205,70 @@ namespace AniDownloaderTerminal
                 Global.TaskAdmin.Logger.EX_Log($"ffmpeg failed to start or crashed for '{finalEpisodeName}': {ex.Message}", "ConvertFile");
                 Global.TaskAdmin.Logger.EX_Log($"Full command line: ffmpeg {args}", "ConvertFile");
             }
+            finally
+            {
+                StopClaimHeartbeat(claimHeartbeat);
+            }
 
             if (!ffmpegOk)
             {
-                try
-                {
-                    if (File.Exists(finalEpisodeName)) File.Delete(finalEpisodeName);
-                }
-                catch (IOException ex)
-                {
-                    Global.TaskAdmin.Logger.EX_Log("Error cleaning errored output file for '" + finalEpisodeName + "'. Manual cleaning is neccesary.", "ConvertFile");
-                    Global.TaskAdmin.Logger.EX_Log("EX message:" + ex.Message, "ConvertFile");
-                }
-                // Reset state so the episode can be retried later instead of staying stuck in ReEncoding.
-                lock (episode)
-                {
-                    episode.SetState(EpisodeToDownload.State.DownloadedSeeding);
-                    episode.StatusDescription = "Downloaded-Seeding (encode failed)";
-                    episode.StatusPercentage = 100;
-                }
-                EncodingClaim.Release(tempFolder);
+                FailConversion(episode, tempFolder, inProgressName, "encode failed");
                 return false;
             }
 
-            CurrentlyEncodingVideoDurationFound = false;
-            CurrentlyEncodingFrameCountFound = false;
-            CurrentlyEncodingVideoDuration = TimeSpan.Zero;
-            CurrentlyEncodingVideoPosition = TimeSpan.Zero;
-            CurrentlyEncodingVideoTotalFrames = 0;
-
-            if (!extensionToUse.TrimStart('.').ToLowerInvariant().Equals("mkv"))
+            // A clean exit is not enough on its own: verify the output covers the whole source.
+            if (!EncodeVerification.IsEncodeOutputComplete(inProgressName, filetoConvert, acceptUnknownSourceDuration: true))
             {
-                // Non-MKV output is already the final file; mark it so future scans skip the probe.
-                MarkFileAsVerifiedPreferredCodec(finalEpisodeName);
-                WriteNonPreferredLanguageMarker(episode);
-                ExtractExternalSubtitles(finalEpisodeName);
-                EncodingClaim.Release(tempFolder);
-                return true;
+                Global.TaskAdmin.Logger.EX_Log($"ffmpeg exited cleanly but the output for '{finalEpisodeName}' is incomplete. Conversion failed.", "ConvertFile");
+                FailConversion(episode, tempFolder, inProgressName, "encode incomplete");
+                return false;
             }
 
-            // Optimize with mkvmerge (optional — if missing or fails we keep the unoptimized H.264 file)
-            string tempOptimizedName = finalEpisodeName + ".temp.mkv";
-            try { if (File.Exists(tempOptimizedName)) File.Delete(tempOptimizedName); } catch { }
+            string verifiedOutputName = inProgressName;
+            if (extensionToUse.TrimStart('.').ToLowerInvariant().Equals("mkv"))
+                verifiedOutputName = OptimizeMkv(episode, tempFolder, inProgressName, finalEpisodeName, filetoConvert);
 
+            if (!EncodeVerification.TryPublishEncodedFile(verifiedOutputName, finalEpisodeName))
+            {
+                FailConversion(episode, tempFolder, verifiedOutputName, "could not rename the encoded file");
+                return false;
+            }
+
+            MarkFileAsVerifiedPreferredCodec(finalEpisodeName, encodeCompletenessVerified: true);
+            WriteNonPreferredLanguageMarker(episode);
+            ExtractExternalSubtitles(finalEpisodeName);
+            EncodingClaim.Release(tempFolder);
+            return true;
+        }
+
+        /// <summary>
+        /// Remuxes a verified MKV with mkvmerge for faster seeking. Returns the optimized file when it also
+        /// passes verification, otherwise the unoptimized input. mkvmerge is optional: a missing tool or a
+        /// failed run keeps the ffmpeg output.
+        /// </summary>
+        private static string OptimizeMkv(EpisodeToDownload episode, string tempFolder, string encodedName, string finalEpisodeName, string sourceName)
+        {
+            string optimizedName = EncodeVerification.GetOptimizingPath(finalEpisodeName);
             lock (episode)
             {
                 episode.StatusDescription = "Optimizing MKV";
                 episode.StatusPercentage = 0;
             }
-            EncodingClaim.UpdateProgress(tempFolder, 0, "Optimizing MKV");
 
+            EncodeProgressTracker progressTracker = new(0);
             bool mkvOk = false;
+            Timer claimHeartbeat = StartClaimHeartbeat(tempFolder, progressTracker, "Optimizing MKV");
             try
             {
                 using Process mkvProcess = new();
                 mkvProcess.StartInfo.UseShellExecute = false;
                 mkvProcess.StartInfo.FileName = "mkvmerge";
-                mkvProcess.StartInfo.Arguments = "-o \"" + tempOptimizedName + "\" --clusters-in-meta-seek \"" + finalEpisodeName + "\"";
+                mkvProcess.StartInfo.Arguments = "-o \"" + optimizedName + "\" --clusters-in-meta-seek \"" + encodedName + "\"";
                 mkvProcess.StartInfo.RedirectStandardError = true;
                 mkvProcess.StartInfo.RedirectStandardOutput = true;
                 mkvProcess.StartInfo.CreateNoWindow = true;
-                mkvProcess.OutputDataReceived += (o, e) => EncoderDataRecievedEventHandlerDelegate(e, episode);
-                mkvProcess.ErrorDataReceived += (o, e) => EncoderDataRecievedEventHandlerDelegate(e, episode);
+                mkvProcess.OutputDataReceived += (o, e) => MkvmergeOutputReceived(e, episode, progressTracker);
+                mkvProcess.ErrorDataReceived += (o, e) => MkvmergeOutputReceived(e, episode, progressTracker);
                 mkvProcess.Start();
                 mkvProcess.BeginOutputReadLine();
                 mkvProcess.BeginErrorReadLine();
@@ -1153,13 +1280,13 @@ namespace AniDownloaderTerminal
                     episode.StatusPercentage = 100;
                 }
 
-                if (mkvProcess.ExitCode == 0 && File.Exists(tempOptimizedName))
+                if (mkvProcess.ExitCode == 0 && File.Exists(optimizedName))
                 {
                     mkvOk = true;
                 }
                 else
                 {
-                    Global.TaskAdmin.Logger.EX_Log("Exit code '" + mkvProcess.ExitCode + "' on mkvmerge for '" + tempOptimizedName + "'. Using unoptimized version instead...", "ConvertFile");
+                    Global.TaskAdmin.Logger.EX_Log("Exit code '" + mkvProcess.ExitCode + "' on mkvmerge for '" + optimizedName + "'. Using unoptimized version instead...", "ConvertFile");
                 }
             }
             catch (Exception ex)
@@ -1167,123 +1294,101 @@ namespace AniDownloaderTerminal
                 // mkvmerge missing from PATH or failed to start — keep the ffmpeg output.
                 Global.TaskAdmin.Logger.EX_Log($"mkvmerge unavailable or failed for '{finalEpisodeName}': {ex.Message}. Keeping unoptimized file.", "ConvertFile");
             }
+            finally
+            {
+                StopClaimHeartbeat(claimHeartbeat);
+            }
+
+            if (mkvOk && EncodeVerification.IsEncodeOutputComplete(optimizedName, sourceName, acceptUnknownSourceDuration: true))
+            {
+                EncodeVerification.DeleteEncoderOutput(encodedName);
+                return optimizedName;
+            }
 
             if (mkvOk)
-            {
-                try
-                {
-                    File.Delete(finalEpisodeName);
-                    File.Move(tempOptimizedName, finalEpisodeName);
-                }
-                catch (Exception ex)
-                {
-                    Global.TaskAdmin.Logger.EX_Log($"Failed to replace with optimized MKV: {ex.Message}. Keeping original encode.", "ConvertFile");
-                    try { if (File.Exists(tempOptimizedName)) File.Delete(tempOptimizedName); } catch { }
-                }
-            }
-            else
-            {
-                try { if (File.Exists(tempOptimizedName)) File.Delete(tempOptimizedName); } catch { }
-            }
-
-            // Whether optimized or not, the file is valid preferred-codec at this point.
-            MarkFileAsVerifiedPreferredCodec(finalEpisodeName);
-            WriteNonPreferredLanguageMarker(episode);
-            ExtractExternalSubtitles(finalEpisodeName);
-            EncodingClaim.Release(tempFolder);
-            return true;
+                Global.TaskAdmin.Logger.EX_Log($"mkvmerge output for '{finalEpisodeName}' failed verification. Keeping unoptimized file.", "ConvertFile");
+            EncodeVerification.DeleteEncoderOutput(optimizedName);
+            return encodedName;
         }
 
-        private void EncoderDataRecievedEventHandlerDelegate(DataReceivedEventArgs e, EpisodeToDownload episode)
+        /// <summary>
+        /// Cleans up after a failed encode: deletes the encoder output, moves the episode back to
+        /// DownloadedSeeding so it can be retried, and releases the claim. The source is kept.
+        /// </summary>
+        private static void FailConversion(EpisodeToDownload episode, string tempFolder, string encoderOutputName, string reason)
         {
-            if (e.Data == null) return;
-            string ttext = e.Data.Trim();
-            if (string.IsNullOrEmpty(ttext)) return;
+            EncodeVerification.DeleteEncoderOutput(encoderOutputName);
+            // Reset state so the episode can be retried later instead of staying stuck in ReEncoding.
+            lock (episode)
+            {
+                episode.SetState(EpisodeToDownload.State.DownloadedSeeding);
+                episode.StatusDescription = $"Downloaded-Seeding ({reason})";
+                episode.StatusPercentage = 100;
+            }
+            EncodingClaim.Release(tempFolder);
+        }
 
-            if (!CurrentlyEncodingVideoDurationFound)
-            {
-                if (ttext.Contains("Duration", StringComparison.OrdinalIgnoreCase))
-                {
-                    CurrentlyEncodingVideoDuration = GetDurationFromStderr(ttext);
-                    if (CurrentlyEncodingVideoDuration.Ticks != 0) CurrentlyEncodingVideoDurationFound = true;
-                }
-            }
+        /// <summary>
+        /// Starts a timer that writes the current progress and a fresh heartbeat into the episode's claim
+        /// while an external tool runs. The heartbeat therefore stays fresh even when the tool prints
+        /// nothing this program can parse, and a live encode is never mistaken for an abandoned one.
+        /// </summary>
+        private static Timer StartClaimHeartbeat(string tempFolder, EncodeProgressTracker progressTracker, string status)
+        {
+            TimeSpan interval = TimeSpan.FromSeconds(ClaimHeartbeatIntervalSeconds);
+            return new Timer(_ => EncodingClaim.UpdateProgress(tempFolder, progressTracker.LastPercentage, status), null, TimeSpan.Zero, interval);
+        }
 
-            if (ttext.Contains("frame=", StringComparison.OrdinalIgnoreCase))
-            {
-                Tuple<TimeSpan, decimal> durationAndSpeed = GetCurrentTimeAndSpeed(ttext);
-                ulong currentFrame = GetCurrentFrameFromLine(ttext);
-                if (durationAndSpeed.Item1.Ticks != 0 && durationAndSpeed.Item2 != 0M) // Time-based progress (primary)
-                {
-                    CurrentlyEncodingVideoPosition = durationAndSpeed.Item1;
-                    double dpercent = ((CurrentlyEncodingVideoPosition.TotalSeconds + 1) * 100D) / (CurrentlyEncodingVideoDuration.TotalSeconds + 1);
-                    double percentage = Math.Truncate(dpercent * 100) / 100;
-                    if (percentage > 100) percentage = 100;
-                    lock (episode)
-                    {
-                        episode.StatusPercentage = percentage;
-                        episode.StatusDescription = $"Encoding";
-                    }
-                    MaybeUpdateClaimProgress(episode, percentage, "Encoding");
-                }
-                else if (currentFrame > 0 && CurrentlyEncodingVideoTotalFrames > 0) // Frame-based fallback if time is N/A
-                {
-                    double dpercent = ((currentFrame + 1) * 100D) / (CurrentlyEncodingVideoTotalFrames + 1);
-                    double percentage = Math.Truncate(dpercent * 100) / 100;
-                    if (percentage > 100) percentage = 100;
-                    lock (episode)
-                    {
-                        episode.StatusPercentage = percentage;
-                        episode.StatusDescription = $"Encoding";
-                    }
-                    MaybeUpdateClaimProgress(episode, percentage, "Encoding");
-                }
-                return;
-            }
+        /// <summary>
+        /// Stops a claim heartbeat and waits for a running callback, so no heartbeat is written after the claim is released.
+        /// </summary>
+        private static void StopClaimHeartbeat(Timer claimHeartbeat)
+        {
+            using ManualResetEvent stopped = new(false);
+            if (claimHeartbeat.Dispose(stopped))
+                stopped.WaitOne(TimeSpan.FromSeconds(10));
+        }
 
-            if (ttext.StartsWith("Progress:", StringComparison.OrdinalIgnoreCase))
-            {
-                string percentStr = ttext["Progress: ".Length..].TrimEnd('%');
-                if (double.TryParse(percentStr, out double percentage))
-                {
-                    if (percentage > 100) percentage = 100;
-                    lock (episode)
-                    {
-                        episode.StatusPercentage = percentage;
-                        episode.StatusDescription = $"Optimizing MKV"; //Percentage is shown in the web ui table and console app table.
-                    }
-                    MaybeUpdateClaimProgress(episode, percentage, "Optimizing MKV");
-                }
-            }
-            else if (ttext.StartsWith("Error:", StringComparison.OrdinalIgnoreCase))
-            {
-                Global.TaskAdmin.Logger.EX_Log("mkvmerge error: " + ttext, "EncoderDataRecievedEventHandlerDelegate");
-            }
+        /// <summary>
+        /// Handles one ffmpeg output line during ConvertFile: feeds it to the encode's own progress tracker
+        /// and updates the episode status when progress moved.
+        /// </summary>
+        private static void FFmpegOutputReceived(DataReceivedEventArgs e, EpisodeToDownload episode, EncodeProgressTracker progressTracker)
+        {
+            double? percentage = progressTracker.ReadLine(e.Data);
+            if (percentage == null) return;
 
-            if (FFmpegStreamZeroRegex().IsMatch(ttext))
+            lock (episode)
             {
-                CurrentlyEncodingVideoStreamFound = true;
-            }
-            if (CurrentlyEncodingVideoStreamFound && !CurrentlyEncodingFrameCountFound)
-            {
-                if (ttext.Contains("NUMBER_OF_FRAMES"))
-                {
-                    CurrentlyEncodingVideoTotalFrames = GetNumberOfFramesFromLine(ttext);
-                    CurrentlyEncodingFrameCountFound = true;
-                }
+                episode.StatusPercentage = (double)percentage;
+                episode.StatusDescription = "Encoding";
             }
         }
 
         /// <summary>
-        /// Writes progress into the episode's worker.claim at most every 2 seconds so remote
-        /// machines can see encoding progress without hammering the filesystem.
+        /// Handles one mkvmerge output line: "Progress: NN%" updates the status, "Error:" lines are logged.
         /// </summary>
-        private void MaybeUpdateClaimProgress(EpisodeToDownload episode, double percentage, string status)
+        private static void MkvmergeOutputReceived(DataReceivedEventArgs e, EpisodeToDownload episode, EncodeProgressTracker progressTracker)
         {
-            if ((DateTime.UtcNow - _lastClaimProgressWriteUtc).TotalSeconds < 2)
-                return;
-            _lastClaimProgressWriteUtc = DateTime.UtcNow;
-            EncodingClaim.UpdateProgress(episode.GetTempDownloadPath(), percentage, status);
+            if (e.Data == null) return;
+            string text = e.Data.Trim();
+
+            if (text.StartsWith("Progress:", StringComparison.OrdinalIgnoreCase))
+            {
+                string percentText = text["Progress:".Length..].Trim().TrimEnd('%');
+                if (!double.TryParse(percentText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPercentage)) return;
+
+                double percentage = progressTracker.SetPercentage(parsedPercentage);
+                lock (episode)
+                {
+                    episode.StatusPercentage = percentage;
+                    episode.StatusDescription = "Optimizing MKV"; //Percentage is shown in the web ui table and console app table.
+                }
+            }
+            else if (text.StartsWith("Error:", StringComparison.OrdinalIgnoreCase))
+            {
+                Global.TaskAdmin.Logger.EX_Log("mkvmerge error: " + text, "MkvmergeOutputReceived");
+            }
         }
 
         public static ulong GetCurrentFrameFromLine(string line)

@@ -112,6 +112,27 @@
         static string _PreferredVideoCodec = "h264";
 
         /// <summary>
+        /// Preferred output container for encoded files. "mkv" or "mp4".
+        /// The final episode file uses this extension, and ffmpeg is told to mux into the matching format
+        /// when the transcode arguments do not already specify a container.
+        /// Default is "mkv" (better subtitle and attachment support).
+        /// </summary>
+        public static string PreferredContainer { get => _PreferredContainer; set => _PreferredContainer = value; }
+        static string _PreferredContainer = "mkv";
+
+        /// <summary>
+        /// Returns the preferred container extension including the leading dot (".mkv" or ".mp4").
+        /// Falls back to ".mkv" for any unrecognized value.
+        /// </summary>
+        public static string GetPreferredContainerExtension()
+        {
+            string normalized = (_PreferredContainer ?? "mkv").Trim().ToLowerInvariant();
+            if (normalized == "mp4")
+                return ".mp4";
+            return ".mkv";
+        }
+
+        /// <summary>
         /// Suffix appended to a video filename to form its verification marker
         /// (e.g. "Series 01.mkv" → "Series 01.mkv.h264ok"). The marker stores
         /// size + UTC mtime + codec so we can skip re-probing files that have not changed
@@ -247,6 +268,7 @@
                 TryUpdateSetting(settingValues, "EnableExistingVideoScanAndOptimize", ref _EnableExistingVideoScanAndOptimize);
                 TryUpdateSetting(settingValues, "ExtractSubtitlesAfterEncode", ref _ExtractSubtitlesAfterEncode);
                 TryUpdateSetting(settingValues, "PreferredVideoCodec", ref _PreferredVideoCodec);
+                TryUpdateSetting(settingValues, "PreferredContainer", ref _PreferredContainer);
                 TryUpdateSetting(settingValues, "WorkerClaimFileName", ref _WorkerClaimFileName);
                 TryUpdateSetting(settingValues, "WorkerClaimStaleSeconds", ref _WorkerClaimStaleSeconds);
                 TryUpdateSetting(settingValues, "WorkerId", ref _WorkerId);

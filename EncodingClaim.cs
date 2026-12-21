@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -333,6 +334,70 @@ namespace AniDownloaderTerminal
             catch (Exception ex)
             {
                 Global.TaskAdmin.Logger.Debug_Log($"Release claim failed for '{tempFolder}': {ex.Message}", "EncodingClaim");
+            }
+
+            ClearWorkerProgressFiles(tempFolder);
+        }
+
+        /// <summary>
+        /// True when the folder holds a claim whose encoder is gone: the heartbeat is stale, or the claim
+        /// was written on this host by a process that is no longer running. Encoders remove their claim
+        /// only after the output is finished, so such a claim marks an interrupted encode.
+        /// </summary>
+        public static bool IsAbandonedEncode(string tempFolder)
+        {
+            EncodingClaim? claim = TryRead(tempFolder);
+            if (claim == null)
+                return false;
+
+            if (!IsFresh(claim))
+                return true;
+
+            return IsOwnedByStoppedLocalProcess(claim);
+        }
+
+        /// <summary>
+        /// True when the claim was written on this host by another process id that is no longer running.
+        /// Catches a restart that happens before the heartbeat goes stale.
+        /// </summary>
+        private static bool IsOwnedByStoppedLocalProcess(EncodingClaim claim)
+        {
+            if (!string.Equals(claim.Hostname, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (claim.Pid <= 0 || claim.Pid == Environment.ProcessId)
+                return false;
+
+            try
+            {
+                using Process process = Process.GetProcessById(claim.Pid);
+                return process.HasExited;
+            }
+            catch (ArgumentException)
+            {
+                // GetProcessById throws when no process with that id is running.
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Deletes the claim and worker progress files of an abandoned encode so the episode can be
+        /// encoded again. Does nothing while the claim still belongs to a live encoder.
+        /// </summary>
+        public static void ReleaseAbandoned(string tempFolder)
+        {
+            if (!IsAbandonedEncode(tempFolder))
+                return;
+
+            string path = GetClaimPath(tempFolder);
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (IOException ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"Failed to remove abandoned claim '{path}': {ex.Message}", "EncodingClaim");
+                return;
             }
 
             ClearWorkerProgressFiles(tempFolder);

@@ -121,25 +121,17 @@ namespace AniDownloaderTerminal
                     if (sourceFile == null)
                         continue;
 
-                    string extension = Path.GetExtension(sourceFile).ToLowerInvariant();
+                    string extension = Settings.GetPreferredContainerExtension();
                     string finalPath = Path.Combine(seriesPath, episodeName + extension);
 
                     // Already done by another machine (or by a previous run whose verification
-                    // marker was lost / mtime changed by a media scanner). Probe if needed.
-                    if (File.Exists(finalPath))
+                    // marker was lost / mtime changed by a media scanner). A codec probe alone is not
+                    // enough: an interrupted encode leaves a truncated file that still probes as h264.
+                    if (EncodeVerification.IsFinalEncodeComplete(finalPath, sourceFile))
                     {
-                        bool good = SeriesDownloader.IsFileVerifiedPreferredCodec(finalPath);
-                        if (!good && SeriesDownloader.IsPreferredCodecVideo(finalPath))
-                        {
-                            SeriesDownloader.MarkFileAsVerifiedPreferredCodec(finalPath);
-                            good = true;
-                        }
-                        if (good)
-                        {
-                            WriteState(tempDir, "EncodedFound");
-                            EncodingClaim.Release(tempDir);
-                            continue;
-                        }
+                        WriteState(tempDir, "EncodedFound");
+                        EncodingClaim.Release(tempDir);
+                        continue;
                     }
 
                     var claim = EncodingClaim.TryAcquire(tempDir, episodeName, sourceFile, "Worker-Encoding");
@@ -152,7 +144,7 @@ namespace AniDownloaderTerminal
                     bool ok = EncodeFile(episodeName, seriesPath, tempDir, sourceFile, finalPath);
                     if (ok)
                     {
-                        SeriesDownloader.MarkFileAsVerifiedPreferredCodec(finalPath);
+                        SeriesDownloader.MarkFileAsVerifiedPreferredCodec(finalPath, encodeCompletenessVerified: true);
                         WriteState(tempDir, "EncodedFound");
                         EncodingClaim.Release(tempDir);
                         WriteLine($"Finished '{episodeName}'");
@@ -283,25 +275,28 @@ namespace AniDownloaderTerminal
         {
             try
             {
+                if (EncodeVerification.IsFinalEncodeComplete(finalPath, sourceFile))
+                {
+                    SeriesDownloader.ExtractExternalSubtitles(finalPath);
+                    return true;
+                }
+
+                // The claim is ours, so a file at the final name is output of an interrupted or
+                // wrong-codec encode, and in-progress files are leftovers. Never touch the source inside .temp.
                 if (File.Exists(finalPath))
                 {
-                    if (SeriesDownloader.IsFileVerifiedPreferredCodec(finalPath) || SeriesDownloader.IsPreferredCodecVideo(finalPath))
-                    {
-                        if (!SeriesDownloader.IsFileVerifiedPreferredCodec(finalPath))
-                            SeriesDownloader.MarkFileAsVerifiedPreferredCodec(finalPath);
-                        SeriesDownloader.ExtractExternalSubtitles(finalPath);
-                        return true;
-                    }
-                    // Incomplete leftover only — never touch the source inside .temp
-                    try { File.Delete(finalPath); } catch { }
+                    WriteLine($"  Removing incomplete output '{Path.GetFileName(finalPath)}' before re-encoding");
+                    EncodeVerification.DeleteEncoderOutput(finalPath);
                 }
+                EncodeVerification.DeleteLeftoverWorkFiles(finalPath);
+                string inProgressPath = EncodeVerification.GetInProgressPath(finalPath);
 
                 // Same command shape as the main instance, plus -progress pipe:1 so we also
                 // get newline-delimited key=value progress on stdout when supported.
                 string args = string.Empty;
                 if (Settings.UseTranscodingHWAccel)
                     args = "-hwaccel auto ";
-                args += $"-progress pipe:1 -i \"{sourceFile}\" -y {Settings.OutputTranscodeCommandLineArguments} \"{finalPath}\"";
+                args += $"-progress pipe:1 -i \"{sourceFile}\" -y {Settings.OutputTranscodeCommandLineArguments}{EncodeVerification.GetContainerArgument(Settings.OutputTranscodeCommandLineArguments, Path.GetExtension(finalPath))} \"{inProgressPath}\"";
 
                 // Same inputs the main encoder uses for % calculation.
                 double durationSeconds = ProbeDurationSeconds(sourceFile);
@@ -453,48 +448,26 @@ namespace AniDownloaderTerminal
                 if (p.ExitCode != 0)
                 {
                     WriteLine($"  ffmpeg exit {p.ExitCode} for '{episodeName}'");
-                    try { if (File.Exists(finalPath)) File.Delete(finalPath); } catch { }
+                    EncodeVerification.DeleteEncoderOutput(inProgressPath);
                     return false;
                 }
 
-                // Optional mkvmerge optimize (same as main). Missing mkvmerge or any failure
-                // must NOT discard the already-successful ffmpeg output.
-                if (Path.GetExtension(finalPath).Equals(".mkv", StringComparison.OrdinalIgnoreCase))
+                // A clean exit is not enough on its own: verify the output covers the whole source.
+                if (!EncodeVerification.IsEncodeOutputComplete(inProgressPath, sourceFile, acceptUnknownSourceDuration: true))
                 {
-                    string tempOptimized = finalPath + ".temp.mkv";
-                    try { if (File.Exists(tempOptimized)) File.Delete(tempOptimized); } catch { }
+                    WriteLine($"  ffmpeg exited cleanly but the output for '{episodeName}' is incomplete");
+                    EncodeVerification.DeleteEncoderOutput(inProgressPath);
+                    return false;
+                }
 
-                    EncodingClaim.UpdateProgress(tempFolder, 0, "Worker-Optimizing");
-                    try
-                    {
-                        using Process mkv = new();
-                        mkv.StartInfo.FileName = "mkvmerge";
-                        mkv.StartInfo.Arguments = $"-o \"{tempOptimized}\" --clusters-in-meta-seek \"{finalPath}\"";
-                        mkv.StartInfo.UseShellExecute = false;
-                        mkv.StartInfo.RedirectStandardError = true;
-                        mkv.StartInfo.RedirectStandardOutput = true;
-                        mkv.StartInfo.CreateNoWindow = true;
-                        mkv.Start();
-                        _ = mkv.StandardOutput.ReadToEnd();
-                        _ = mkv.StandardError.ReadToEnd();
-                        mkv.WaitForExit();
+                string verifiedOutputPath = inProgressPath;
+                if (Path.GetExtension(finalPath).Equals(".mkv", StringComparison.OrdinalIgnoreCase))
+                    verifiedOutputPath = OptimizeMkv(tempFolder, inProgressPath, finalPath, sourceFile);
 
-                        if (mkv.ExitCode == 0 && File.Exists(tempOptimized))
-                        {
-                            File.Delete(finalPath);
-                            File.Move(tempOptimized, finalPath);
-                        }
-                        else
-                        {
-                            WriteLine($"  mkvmerge exit {mkv.ExitCode} — keeping unoptimized file");
-                            try { if (File.Exists(tempOptimized)) File.Delete(tempOptimized); } catch { }
-                        }
-                    }
-                    catch (Exception mkvEx)
-                    {
-                        WriteLine($"  mkvmerge unavailable or failed ({mkvEx.Message}) — keeping unoptimized file");
-                        try { if (File.Exists(tempOptimized)) File.Delete(tempOptimized); } catch { }
-                    }
+                if (!EncodeVerification.TryPublishEncodedFile(verifiedOutputPath, finalPath))
+                {
+                    EncodeVerification.DeleteEncoderOutput(verifiedOutputPath);
+                    return false;
                 }
 
                 SeriesDownloader.ExtractExternalSubtitles(finalPath);
@@ -505,7 +478,8 @@ namespace AniDownloaderTerminal
             catch (Exception ex)
             {
                 WriteLine($"  Encode exception for '{episodeName}': {ex.Message}");
-                try { if (File.Exists(finalPath)) File.Delete(finalPath); } catch { }
+                // Only in-progress files can be partial; a published final file was already verified.
+                EncodeVerification.DeleteLeftoverWorkFiles(finalPath);
                 EncodingClaim.Release(tempFolder);
                 return false;
             }
@@ -554,6 +528,47 @@ namespace AniDownloaderTerminal
             {
                 // Stream closed when process exits — expected.
             }
+        }
+
+        /// <summary>
+        /// Remuxes a verified MKV with mkvmerge for faster seeking (same as main). Returns the optimized
+        /// file when it also passes verification, otherwise the unoptimized input. Missing mkvmerge or any
+        /// failure must NOT discard the already-successful ffmpeg output.
+        /// </summary>
+        private static string OptimizeMkv(string tempFolder, string encodedPath, string finalPath, string sourceFile)
+        {
+            string optimizedPath = EncodeVerification.GetOptimizingPath(finalPath);
+            EncodingClaim.UpdateProgress(tempFolder, 0, "Worker-Optimizing");
+            try
+            {
+                using Process mkv = new();
+                mkv.StartInfo.FileName = "mkvmerge";
+                mkv.StartInfo.Arguments = $"-o \"{optimizedPath}\" --clusters-in-meta-seek \"{encodedPath}\"";
+                mkv.StartInfo.UseShellExecute = false;
+                mkv.StartInfo.RedirectStandardError = true;
+                mkv.StartInfo.RedirectStandardOutput = true;
+                mkv.StartInfo.CreateNoWindow = true;
+                mkv.Start();
+                _ = mkv.StandardOutput.ReadToEnd();
+                _ = mkv.StandardError.ReadToEnd();
+                mkv.WaitForExit();
+
+                bool optimized = mkv.ExitCode == 0 && File.Exists(optimizedPath);
+                if (optimized && EncodeVerification.IsEncodeOutputComplete(optimizedPath, sourceFile, acceptUnknownSourceDuration: true))
+                {
+                    EncodeVerification.DeleteEncoderOutput(encodedPath);
+                    return optimizedPath;
+                }
+
+                WriteLine($"  mkvmerge exit {mkv.ExitCode} or unverified output — keeping unoptimized file");
+            }
+            catch (Exception mkvEx)
+            {
+                WriteLine($"  mkvmerge unavailable or failed ({mkvEx.Message}) — keeping unoptimized file");
+            }
+
+            EncodeVerification.DeleteEncoderOutput(optimizedPath);
+            return encodedPath;
         }
 
         /// <summary>
