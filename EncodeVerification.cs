@@ -11,10 +11,11 @@ namespace AniDownloaderTerminal
     /// How it works: an encode that is cut off (service stop, crash, reboot) leaves a file that still
     /// probes as the preferred codec, so the codec alone does not prove the encode finished. Encoders
     /// write to an in-progress name that no scanner treats as a video, the timestamp of the last video
-    /// packet in the output is compared with the source duration, and only then is the file renamed to
-    /// its final name. The container duration is not used for the output, because ffmpeg's Matroska
-    /// muxer records the expected duration while writing, so a truncated file reports the full length. A successful
-    /// check is recorded in the verification marker so later scans do not call ffprobe again.
+    /// packet in the output is compared with the source video stream duration, and only then is the file
+    /// renamed to its final name. The container duration is not used for either side: a longer audio track
+    /// can make the container outlast the picture, and ffmpeg's Matroska muxer records the expected
+    /// duration while writing, so a truncated file reports the full length. A successful check is recorded
+    /// in the verification marker so later scans do not call ffprobe again.
     /// </remarks>
     public static class EncodeVerification
     {
@@ -167,8 +168,9 @@ namespace AniDownloaderTerminal
         }
 
         /// <summary>
-        /// Checks that an encoder output uses the preferred codec and covers the whole source.
-        /// Logs the reason when the output is rejected.
+        /// Checks that an encoder output uses the preferred codec and covers the whole source video.
+        /// The source length is the first video stream duration, falling back to the container duration
+        /// when the stream has none. Logs the reason when the output is rejected.
         /// </summary>
         /// <param name="acceptUnknownSourceDuration">
         /// True only right after ffmpeg exited with code 0: the clean exit is then the evidence when the
@@ -188,16 +190,16 @@ namespace AniDownloaderTerminal
                 return false;
             }
 
-            double? sourceSeconds = ProbeDurationSeconds(sourcePath);
+            double? sourceSeconds = ProbeVideoStreamDurationSeconds(sourcePath) ?? ProbeDurationSeconds(sourcePath);
             if (sourceSeconds == null && acceptUnknownSourceDuration)
             {
-                Global.TaskAdmin.Logger.Log($"Source '{sourcePath}' has no readable duration. Accepting '{outputPath}' on the clean ffmpeg exit.", "EncodeVerification");
+                Global.TaskAdmin.Logger.Log($"Source '{sourcePath}' has no readable video duration. Accepting '{outputPath}' on the clean ffmpeg exit.", "EncodeVerification");
                 return true;
             }
 
             if (sourceSeconds == null)
             {
-                Global.TaskAdmin.Logger.EX_Log($"Cannot verify '{outputPath}': the duration of source '{sourcePath}' could not be read.", "EncodeVerification");
+                Global.TaskAdmin.Logger.EX_Log($"Cannot verify '{outputPath}': the video duration of source '{sourcePath}' could not be read.", "EncodeVerification");
                 return false;
             }
 
@@ -211,7 +213,7 @@ namespace AniDownloaderTerminal
             if (!IsDurationComplete((double)sourceSeconds, (double)outputSeconds))
             {
                 Global.TaskAdmin.Logger.Log(
-                    $"Encode output '{outputPath}' is incomplete: {outputSeconds:0.0}s of {sourceSeconds:0.0}s from source '{sourcePath}'.",
+                    $"Encode output '{outputPath}' is incomplete: {outputSeconds:0.0}s of {sourceSeconds:0.0}s from source video '{sourcePath}'.",
                     "EncodeVerification");
                 return false;
             }
@@ -325,7 +327,7 @@ namespace AniDownloaderTerminal
         /// <summary>
         /// Returns the timestamp of the last readable video packet in seconds, or null when no video packet can be read.
         /// </summary>
-        /// <param name="expectedSeconds">Expected length (the source duration). When known, only the tail is read.</param>
+        /// <param name="expectedSeconds">Expected length (the source video duration). When known, only the tail is read.</param>
         /// <remarks>
         /// How it works: reads packet timestamps of the first video stream and keeps the largest, since
         /// B-frames arrive out of order. A truncated file simply ends early, which is what this detects.
@@ -373,6 +375,50 @@ namespace AniDownloaderTerminal
                 }
 
                 return lastTimestamp;
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                // ffprobe missing from PATH or not executable
+                Global.TaskAdmin.Logger.EX_Log($"ffprobe could not be started to read '{filePath}': {ex.Message}", "EncodeVerification");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads the first video stream duration with ffprobe. Returns null when it cannot be read.
+        /// Prefer this over the container duration for completeness checks: a longer audio track can
+        /// make the container outlast the picture, which would reject a fully encoded video.
+        /// </summary>
+        public static double? ProbeVideoStreamDurationSeconds(string filePath)
+        {
+            try
+            {
+                using Process probe = new();
+                probe.StartInfo.FileName = "ffprobe";
+                probe.StartInfo.Arguments = $"-v error -select_streams v:0 -show_entries stream=duration -of default=noprint_wrappers=1:nokey=1 \"{filePath}\"";
+                probe.StartInfo.UseShellExecute = false;
+                probe.StartInfo.RedirectStandardOutput = true;
+                probe.StartInfo.RedirectStandardError = true;
+                probe.StartInfo.CreateNoWindow = true;
+                probe.Start();
+                string output = probe.StandardOutput.ReadToEnd().Trim();
+                // Drain stderr to avoid deadlocks on some platforms
+                _ = probe.StandardError.ReadToEnd();
+                if (!probe.WaitForExit(30000))
+                {
+                    probe.Kill();
+                    Global.TaskAdmin.Logger.EX_Log($"ffprobe timed out reading the video duration of '{filePath}'.", "EncodeVerification");
+                    return null;
+                }
+
+                if (probe.ExitCode != 0)
+                    return null;
+
+                bool parsed = double.TryParse(output, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds);
+                if (!parsed || seconds <= 0)
+                    return null;
+
+                return seconds;
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
