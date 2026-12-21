@@ -1435,12 +1435,35 @@
         })();
 
         // ========== Log row copy buttons ==========
+        function copyText(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                return navigator.clipboard.writeText(text);
+            }
+            // HTTP on a LAN IP is not a secure context; use the legacy path.
+            return new Promise(function (resolve, reject) {
+                var area = document.createElement('textarea');
+                area.value = text;
+                area.setAttribute('readonly', '');
+                area.style.position = 'fixed';
+                area.style.top = '0';
+                area.style.left = '0';
+                area.style.opacity = '0';
+                document.body.appendChild(area);
+                area.focus();
+                area.select();
+                area.setSelectionRange(0, area.value.length);
+                var ok = false;
+                try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+                document.body.removeChild(area);
+                if (ok) resolve(); else reject(new Error('copy failed'));
+            });
+        }
         document.addEventListener('click', function (e) {
             const btn = e.target.closest('.copy-log-btn');
             if (!btn) return;
             const text = btn.getAttribute('data-text') || '';
             if (!text) return;
-            navigator.clipboard.writeText(text).then(function () {
+            copyText(text).then(function () {
                 const orig = btn.textContent;
                 btn.textContent = 'Copied';
                 setTimeout(function () { btn.textContent = orig; }, 1200);
