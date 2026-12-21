@@ -1,6 +1,7 @@
 ﻿using System.Data;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 
 namespace AniDownloaderTerminal
 {
@@ -176,6 +177,18 @@ namespace AniDownloaderTerminal
                     resp.ContentEncoding = Encoding.UTF8;
                     resp.ContentLength64 = warnBytes.LongLength;
                     await resp.OutputStream.WriteAsync(warnBytes);
+                    resp.Close();
+                    continue;
+                }
+
+                if (path == "/api/status")
+                {
+                    string json = BuildStatusJson();
+                    byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
+                    resp.ContentType = "application/json";
+                    resp.ContentEncoding = Encoding.UTF8;
+                    resp.ContentLength64 = jsonBytes.LongLength;
+                    await resp.OutputStream.WriteAsync(jsonBytes);
                     resp.Close();
                     continue;
                 }
@@ -478,6 +491,126 @@ namespace AniDownloaderTerminal
             Global.TaskAdmin.NewTask("WebServer", "WebServer", WebServer, 1000, true, true);
         }
 
+        /// <summary>
+        /// Builds a compact JSON snapshot of current operation, download status rows,
+        /// recent logs, series count, and language warnings for external agents and tools.
+        /// Uses short locks and existing snapshots so polling stays cheap.
+        /// </summary>
+        /// <returns>JSON object string ready to send with Content-Type application/json.</returns>
+        private static string BuildStatusJson()
+        {
+            string currentOperation = string.Empty;
+            try
+            {
+                Global.CurrentOpsQueue.TryPeek(out string? peek);
+                currentOperation = peek ?? string.Empty;
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"BuildStatusJson currentoperation: {ex.Message}", "BuildStatusJson");
+            }
+
+            List<object> statusRows = [];
+            bool statusLockTaken = false;
+            try
+            {
+                System.Threading.Monitor.TryEnter(Global.CurrentStatusTable, 50, ref statusLockTaken);
+                if (statusLockTaken)
+                {
+                    foreach (DataRow row in Global.CurrentStatusTable.Rows)
+                    {
+                        statusRows.Add(new
+                        {
+                            torrentId = row["Torrent ID"]?.ToString() ?? string.Empty,
+                            episode = row["Episode"]?.ToString() ?? string.Empty,
+                            status = row["Status"]?.ToString() ?? string.Empty,
+                            progress = row["Progress"]?.ToString() ?? string.Empty
+                        });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"BuildStatusJson status table: {ex.Message}", "BuildStatusJson");
+            }
+            finally
+            {
+                if (statusLockTaken)
+                    System.Threading.Monitor.Exit(Global.CurrentStatusTable);
+            }
+
+            List<object> recentLogs = [];
+            TaskAdmin.Utility.SimpleLogger logger = Global.TaskAdmin.Logger;
+            bool logLockTaken = false;
+            try
+            {
+                System.Threading.Monitor.TryEnter(logger.Logdata, 50, ref logLockTaken);
+                if (logLockTaken)
+                {
+                    int maxLogs = 50;
+                    int start = Math.Max(0, logger.Logdata.Count - maxLogs);
+                    for (int i = logger.Logdata.Count - 1; i >= start; i--)
+                    {
+                        string[] entry = logger.Logdata[i];
+                        if (entry == null || entry.Length < 5)
+                            continue;
+                        recentLogs.Add(new
+                        {
+                            time = entry[0] ?? string.Empty,
+                            message = entry[1] ?? string.Empty,
+                            source = entry[2] ?? string.Empty,
+                            type = entry[4] ?? string.Empty
+                        });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"BuildStatusJson logs: {ex.Message}", "BuildStatusJson");
+            }
+            finally
+            {
+                if (logLockTaken)
+                    System.Threading.Monitor.Exit(logger.Logdata);
+            }
+
+            int seriesCount = 0;
+            lock (Global.SeriesTable)
+            {
+                seriesCount = Global.SeriesTable.Rows.Count;
+            }
+
+            List<string> languageWarnings = [];
+            try
+            {
+                string warningsPath = Path.Join(Global.Exepath, "language_warnings.txt");
+                if (File.Exists(warningsPath))
+                {
+                    string[] lines = File.ReadAllLines(warningsPath);
+                    foreach (string line in lines)
+                    {
+                        if (!string.IsNullOrWhiteSpace(line))
+                            languageWarnings.Add(line.Trim());
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"BuildStatusJson warnings: {ex.Message}", "BuildStatusJson");
+            }
+
+            object payload = new
+            {
+                currentOperation,
+                statusRows,
+                recentLogs,
+                seriesCount,
+                languageWarnings
+            };
+
+            return JsonSerializer.Serialize(payload);
+        }
+
         private static string ConvertSeriesDataTableToHTML(DataTable table)
         {
             DataTable dt;
@@ -486,13 +619,35 @@ namespace AniDownloaderTerminal
                 dt = table.Copy(); //Copy the dataTable to avoid collection modified exceptions.
             }
 
-            string html = $"<table id=\"{dt.TableName}\" class=\"table\">";
+            string html = $"<table id=\"{dt.TableName}\" class=\"table series-table\">";
+            html += "<colgroup>";
+            for (int i = 0; i < dt.Columns.Count; i++)
+            {
+                string colName = dt.Columns[i].ColumnName;
+                string width = "auto";
+                if (colName == "Offset")
+                    width = "70px";
+                else if (colName == "InclusiveFilter")
+                    width = "90px";
+                else if (colName == "Name")
+                    width = "22%";
+                else if (colName == "Path")
+                    width = "32%";
+                else if (colName == "Filter")
+                    width = "28%";
+                html += $"<col style=\"width:{width};\" data-col=\"{colName}\">";
+            }
+            html += "<col style=\"width:40px;\" data-col=\"Actions\">";
+            html += "</colgroup>";
             html += "<thead>";
             html += "<tr>";
             for (int i = 0; i < dt.Columns.Count; i++)
             {
-                html += "<th scope=\"col\">" + dt.Columns[i].ColumnName + "</th>";
+                string colName = dt.Columns[i].ColumnName;
+                string extraClass = (colName == "Offset" || colName == "InclusiveFilter") ? " class=\"narrow-col\"" : "";
+                html += $"<th scope=\"col\"{extraClass}>{colName}</th>";
             }
+            html += "<th scope=\"col\" class=\"narrow-col\">Actions</th>";
             html += "</tr>";
             html += "</thead>";
 
@@ -507,15 +662,19 @@ namespace AniDownloaderTerminal
                     if (columnName == "InclusiveFilter")
                     {
                         string checkedAttribute = string.Equals(cellValue, "True", StringComparison.OrdinalIgnoreCase) ? " checked" : string.Empty;
-                        html += $"<td><input type=\"checkbox\" name=\"InclusiveFilter-{i}\" value=\"True\"{checkedAttribute}/></td>";
+                        html += $"<td class=\"narrow-col\"><input type=\"checkbox\" name=\"InclusiveFilter-{i}\" value=\"True\"{checkedAttribute}/></td>";
+                    }
+                    else if (columnName == "Offset")
+                    {
+                        html += $"<td class=\"narrow-col\"><input class=\"narrow-input\" type=\"number\" name=\"{columnName}-{i}\" value=\"{cellValue}\" step=\"1\"/></td>";
                     }
                     else
                     {
-                        html += $"<td><input style=\"width:105%; padding:inherit; box-sizing:border-box;\" type=\"text\" name=\"{columnName}-{i}\" value=\"{cellValue}\"/></td>";
+                        html += $"<td><input class=\"series-input\" type=\"text\" name=\"{columnName}-{i}\" value=\"{cellValue}\"/></td>";
                     }
                 }
 
-                html += $"<td><button id=\"del-{i}\" type=\"button\" onclick=\"deleteRow({i})\">x</button></td>";
+                html += $"<td class=\"narrow-col\"><button id=\"del-{i}\" type=\"button\" class=\"btn-danger-sm\" onclick=\"deleteRow({i})\">x</button></td>";
                 html += "</tr>";
             }
             html += "</tbody>";
@@ -602,6 +761,9 @@ namespace AniDownloaderTerminal
                 sb.Append("<td>").Append(System.Net.WebUtility.HtmlEncode(type)).Append("</td>");
                 sb.Append("<td>").Append(System.Net.WebUtility.HtmlEncode(source)).Append("</td>");
                 sb.Append("<td style=\"text-align:left; white-space:pre-wrap;\">").Append(System.Net.WebUtility.HtmlEncode(message)).Append("</td>");
+                string fullLine = $"{time} [{type}] {source}: {message}";
+                string encodedForAttr = System.Net.WebUtility.HtmlEncode(fullLine).Replace("\"", "&quot;");
+                sb.Append("<td class=\"narrow-col\"><button type=\"button\" class=\"copy-log-btn\" data-text=\"").Append(encodedForAttr).Append("\" title=\"Copy to clipboard\">Copy</button></td>");
                 sb.Append("</tr>");
             }
             return sb.ToString();

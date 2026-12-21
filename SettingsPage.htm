@@ -131,6 +131,101 @@
         [data-theme="light"] .theme-toggle .icon-moon { display: inline; }
         [data-theme="dark"] .theme-toggle .icon-sun { display: inline; }
 
+        /* Wide-mode toggle — same visual language as theme toggle */
+        .wide-toggle {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 42px;
+            height: 42px;
+            border-radius: 50%;
+            border: 1px solid rgba(255,255,255,0.35);
+            background: rgba(255,255,255,0.12);
+            color: #fff;
+            cursor: pointer;
+            transition: background 0.2s, transform 0.15s;
+            font-size: 1.1rem;
+            line-height: 1;
+            padding: 0;
+        }
+        .wide-toggle:hover {
+            background: rgba(255,255,255,0.25);
+            transform: scale(1.05);
+        }
+        .wide-toggle:active { transform: scale(0.97); }
+        body.wide-mode .container {
+            max-width: 96vw;
+        }
+        body.wide-mode .page-header .container {
+            max-width: 96vw;
+        }
+
+        /* Narrow numeric / checkbox columns and resizable tables */
+        .series-table { table-layout: fixed; width: 100%; }
+        #currentDownloads { table-layout: fixed; width: 100%; }
+        .series-table .narrow-col { width: 1%; white-space: nowrap; text-align: center; overflow: hidden; }
+        .series-table thead th { overflow: hidden; text-overflow: ellipsis; }
+        .series-table .series-input,
+        .series-table .narrow-input {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 0.35rem 0.4rem;
+        }
+        .series-table .narrow-input { text-align: center; }
+        /* Kill browser number spinners if an older build still emits type=number */
+        .series-table input[type="number"]::-webkit-outer-spin-button,
+        .series-table input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        .series-table input[type="number"] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+        .table th { position: relative; }
+        .col-resizer {
+            position: absolute;
+            right: 0;
+            top: 0;
+            bottom: 0;
+            width: 6px;
+            cursor: col-resize;
+            user-select: none;
+            z-index: 2;
+        }
+        .col-resizer:hover { background: rgba(244,67,54,0.25); }
+        .copy-log-btn {
+            padding: 0.2rem 0.55rem;
+            font-size: 0.75rem;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: var(--card-bg);
+            color: var(--text);
+            cursor: pointer;
+        }
+        .copy-log-btn:hover { background: var(--tab-hover-bg); }
+
+        /* Non-blocking toast for save feedback */
+        .toast {
+            position: fixed;
+            bottom: 1.25rem;
+            right: 1.25rem;
+            background: var(--card-bg);
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 0.75rem 1.1rem;
+            box-shadow: var(--shadow);
+            z-index: 2000;
+            opacity: 0;
+            transform: translateY(8px);
+            transition: opacity 0.2s, transform 0.2s;
+            pointer-events: none;
+            max-width: 280px;
+        }
+        .toast.show { opacity: 1; transform: translateY(0); }
+        .toast.error { border-color: #e53935; }
+
         /* Current operation - always on top */
         .current-op {
             display: flex;
@@ -574,6 +669,7 @@
                 <div class="subtitle">Web server control panel</div>
             </div>
             <div class="header-actions">
+                <button type="button" class="wide-toggle" id="wideToggle" title="Toggle wide layout" aria-label="Toggle wide layout">↔</button>
                 <button type="button" class="theme-toggle" id="themeToggle" title="Toggle light/dark mode" aria-label="Toggle theme">
                     <span class="icon-sun">☀️</span>
                     <span class="icon-moon">🌙</span>
@@ -614,6 +710,12 @@
                 <h3>Download Status</h3>
                 <div class="table-responsive">
                     <table class="table" id="currentDownloads">
+                        <colgroup>
+                            <col style="width:22%;">
+                            <col style="width:28%;">
+                            <col style="width:18%;">
+                            <col style="width:32%;">
+                        </colgroup>
                         <thead>
                             <tr>
                                 <th scope="col">Torrent ID</th>
@@ -636,7 +738,7 @@
                 <p class="subtitle" style="margin-top:0.25rem; margin-bottom:1rem; color:var(--muted);">
                     Edit the list of series. Changes are saved only when you press the send button.
                 </p>
-                <form method="post" action="update">
+                <form id="seriesForm" method="post" action="update">
                     ==========TABLE HERE===========
                     <div class="actions-row">
                         <button type="submit" id="update" class="btn-modern">Send series table to the server</button>
@@ -659,7 +761,7 @@
             <div class="content-card">
                 <h3>Latest Log Entries</h3>
                 <p class="subtitle" style="margin-top:0.25rem; margin-bottom:1rem; color:var(--muted);">
-                    Most recent messages from the running process (newest first).
+                    Newest messages first. Click Copy on a row to copy that line.
                 </p>
                 <div class="table-responsive">
                     <table class="table" id="logsTable">
@@ -669,6 +771,7 @@
                                 <th scope="col" style="width:8%;">Type</th>
                                 <th scope="col" style="width:18%;">Source</th>
                                 <th scope="col">Message</th>
+                                <th scope="col" style="width:70px;">Copy</th>
                             </tr>
                         </thead>
                         <tbody id="logs-body">
@@ -724,7 +827,7 @@
         <div class="tab-pane" id="tab-settings">
             <div class="content-card">
                 <h3>Program Settings</h3>
-                <form method="post" action="settings">
+                <form id="settingsForm" method="post" action="settings">
                     <details open class="settings-group">
                         <summary>Download & Quality Filters</summary>
                         <div class="table-responsive">
@@ -999,8 +1102,21 @@
                                     </td>
                                 </tr>
                                 <tr>
-                                    <td>Output Transcoding FFMpeg Commandline Arguments <span class="info-icon" tabindex="0" role="button" aria-label="Help for Output Transcoding FFMpeg Commandline Arguments" data-tooltip="Additional ffmpeg arguments inserted between the input and the output file when transcoding. Only change if you know what you are doing.">ⓘ</span></td>
-                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="OutputTranscodeCommandLineArguments" value="OutputTranscodeCommandLineArguments-replace"></td>
+                                    <td>Output Transcoding FFMpeg Commandline Arguments <span class="info-icon" tabindex="0" role="button" aria-label="Help for Output Transcoding FFMpeg Commandline Arguments" data-tooltip="Additional ffmpeg arguments inserted between the input and the output file when transcoding. Only change if you know what you are doing. See the FFmpeg documentation for available options.">ⓘ</span></td>
+                                    <td>
+                                        <input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="OutputTranscodeCommandLineArguments" id="OutputTranscodeCommandLineArguments" value="OutputTranscodeCommandLineArguments-replace">
+                                        <div style="margin-top:6px; font-size:0.85em;">
+                                            <a href="https://ffmpeg.org/ffmpeg.html" target="_blank" rel="noopener">FFmpeg documentation</a>
+                                            &nbsp;·&nbsp;
+                                            <a href="https://ffmpeg.org/ffmpeg-all.html#Stream-specifiers" target="_blank" rel="noopener">Stream specifiers</a>
+                                        </div>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td>Effective ffmpeg command (preview) <span class="info-icon" tabindex="0" role="button" aria-label="Help for Effective ffmpeg command" data-tooltip="Read-only preview of the full command that will be run, including hardware acceleration and container flags derived from the settings above.">ⓘ</span></td>
+                                    <td>
+                                        <input style="width:100%; padding:inherit; box-sizing:border-box; background:#f4f4f4; color:#333;" type="text" id="ffmpegCommandPreview" readonly value="">
+                                    </td>
                                 </tr>
                                 <tr>
                                     <td>Verification marker suffix <span class="info-icon" tabindex="0" role="button" aria-label="Help for Verification marker suffix" data-tooltip="Suffix appended to a video filename to create its verification marker file. The marker stores size, mtime, and codec so unchanged files can be skipped.">ⓘ</span></td>
@@ -1065,8 +1181,9 @@
             </div>
             <div class="modal-body">
                 <h6>The "Output Transcoding FFMpeg Commandline Arguments" setting follows the following usage:</h6>
-                <h6>FFMpeg -i "filetoConvert" -y OutputTranscodeCommandLineArguments "finalEpisodeName"</h6>
-                <h6>Only modify this parameter if you know what are you doing.</h6>
+                <h6>ffmpeg -nostdin -progress pipe:1 [-hwaccel auto] -i "filetoConvert" -y OutputTranscodeCommandLineArguments [-f muxer] "finalEpisodeName"</h6>
+                <h6>Only modify this parameter if you know what you are doing. Full documentation: <a href="https://ffmpeg.org/ffmpeg.html" target="_blank" rel="noopener">ffmpeg.org/ffmpeg.html</a> (stream selection and mapping: <a href="https://ffmpeg.org/ffmpeg-all.html#Stream-specifiers" target="_blank" rel="noopener">stream specifiers</a>).</h6>
+                <h6>The default map uses 0:V (video excluding attached pictures), optional audio/subtitles, and optional attachments. This avoids failures on files that contain cover art or font attachments while still working for ordinary videos.</h6>
                 <h6>The Preferred video codec must match the codec produced by those arguments (libx264 for H264, libx265 for H265 HEVC). When "Scan and optimize existing video files" is False, the library is not scanned and no verification markers are written for existing files. The verification marker suffix (default .h264ok) is appended to filenames to store size, mtime and codec so unchanged files can be skipped.</h6>
                 <h6>Minimum download quality skips releases below the chosen tier (default 1080p). If no candidate meets the tier and the newest release for that episode is older than "Override if last detected episode is over (hours) old", the best available release is downloaded anyway. Set the override hours to 0 to never download below the minimum quality.</h6>
                 <h6>Secondary language is used only when Use secondary language when no preferred match is True and no preferred-language candidate exists for the episode. A non-zero Secondary language delay (days) requires the newest secondary-language release to be at least that many days old before it is accepted. Non-preferred downloads receive a .nonpreferred sidecar marker.</h6>
@@ -1112,6 +1229,226 @@
             });
         })();
 
+        // ========== Wide layout toggle ==========
+        (function () {
+            const wideBtn = document.getElementById('wideToggle');
+            const storageKey = 'anidownloader-wide';
+            function applyWide(on) {
+                document.body.classList.toggle('wide-mode', on);
+                localStorage.setItem(storageKey, on ? '1' : '0');
+            }
+            const stored = localStorage.getItem(storageKey);
+            if (stored === '1') applyWide(true);
+            if (wideBtn) {
+                wideBtn.addEventListener('click', function () {
+                    applyWide(!document.body.classList.contains('wide-mode'));
+                });
+            }
+        })();
+
+        // ========== Toast helper ==========
+        function showToast(message, isError) {
+            let toast = document.getElementById('appToast');
+            if (!toast) {
+                toast = document.createElement('div');
+                toast.id = 'appToast';
+                toast.className = 'toast';
+                document.body.appendChild(toast);
+            }
+            toast.textContent = message;
+            toast.classList.toggle('error', !!isError);
+            toast.classList.add('show');
+            clearTimeout(toast._hideTimer);
+            toast._hideTimer = setTimeout(function () {
+                toast.classList.remove('show');
+            }, 2500);
+        }
+
+        // ========== Series form: stay on the same URL ==========
+        (function () {
+            const form = document.getElementById('seriesForm');
+            if (!form) return;
+            form.addEventListener('submit', async function (e) {
+                e.preventDefault();
+                const btn = form.querySelector('button[type="submit"]');
+                if (btn) btn.disabled = true;
+                try {
+                    const body = new URLSearchParams(new FormData(form));
+                    const resp = await fetch('./update', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: body.toString()
+                    });
+                    if (resp.ok) {
+                        showToast('Series table saved');
+                    } else {
+                        showToast('Save failed (' + resp.status + ')', true);
+                    }
+                } catch (err) {
+                    showToast('Save failed: ' + err.message, true);
+                } finally {
+                    if (btn) btn.disabled = false;
+                }
+            });
+        })();
+
+        // ========== Settings form: stay on the same URL ==========
+        (function () {
+            const form = document.getElementById('settingsForm');
+            if (!form) return;
+            form.addEventListener('submit', async function (e) {
+                e.preventDefault();
+                const btn = form.querySelector('button[type="submit"]');
+                if (btn) btn.disabled = true;
+                try {
+                    const body = new URLSearchParams(new FormData(form));
+                    const resp = await fetch('./settings', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: body.toString()
+                    });
+                    if (resp.ok) {
+                        showToast('Settings saved');
+                    } else {
+                        showToast('Settings save failed (' + resp.status + ')', true);
+                    }
+                } catch (err) {
+                    showToast('Settings save failed: ' + err.message, true);
+                } finally {
+                    if (btn) btn.disabled = false;
+                }
+            });
+        })();
+
+        // ========== Offset fields: plain text, digits only ==========
+        (function () {
+            function sanitizeOffset(input) {
+                if (!input) return;
+                // Force plain text so the browser never draws a spinner.
+                if (input.type !== 'text') input.type = 'text';
+                var cleaned = (input.value || '').replace(/[^\d-]/g, '');
+                // Allow a single leading minus only.
+                cleaned = cleaned.replace(/(?!^)-/g, '');
+                if (cleaned !== input.value) input.value = cleaned;
+            }
+            function wire(input) {
+                if (!input || input.dataset.offsetWired) return;
+                input.dataset.offsetWired = '1';
+                input.classList.add('offset-input');
+                sanitizeOffset(input);
+                input.addEventListener('input', function () { sanitizeOffset(input); });
+                input.addEventListener('blur', function () {
+                    sanitizeOffset(input);
+                    if (input.value === '' || input.value === '-') input.value = '0';
+                });
+            }
+            function scan() {
+                document.querySelectorAll('#tab-series input').forEach(function (el) {
+                    var name = el.getAttribute('name') || '';
+                    if (name.indexOf('Offset-') === 0) wire(el);
+                });
+            }
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', scan);
+            } else {
+                scan();
+            }
+            // New rows added later
+            document.addEventListener('click', function (e) {
+                if (e.target && e.target.id === 'addRowBtn') {
+                    setTimeout(scan, 0);
+                }
+            });
+        })();
+
+        // ========== Column resize (series + status tables) ==========
+        (function () {
+            const STORAGE_KEY = 'anidownloader-colwidths';
+            function loadWidths() {
+                try {
+                    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+                } catch { return {}; }
+            }
+            function saveWidths(map) {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+            }
+            function makeResizable(table) {
+                if (!table || table.dataset.resizable) return;
+                table.dataset.resizable = '1';
+                const cols = table.querySelectorAll('colgroup col');
+                const ths = table.querySelectorAll('thead th');
+                const saved = loadWidths();
+                const tableId = table.id || 'table';
+                ths.forEach(function (th, idx) {
+                    if (idx >= cols.length) return;
+                    const key = tableId + '-' + idx;
+                    if (saved[key]) cols[idx].style.width = saved[key];
+                    const handle = document.createElement('div');
+                    handle.className = 'col-resizer';
+                    handle.title = 'Drag to resize';
+                    handle.setAttribute('role', 'separator');
+                    handle.setAttribute('aria-orientation', 'vertical');
+                    handle.tabIndex = 0;
+                    th.appendChild(handle);
+                    let startX = 0, startW = 0;
+                    function onMove(ev) {
+                        const dx = ev.clientX - startX;
+                        const newW = Math.max(40, startW + dx);
+                        cols[idx].style.width = newW + 'px';
+                    }
+                    function onUp() {
+                        document.removeEventListener('mousemove', onMove);
+                        document.removeEventListener('mouseup', onUp);
+                        const map = loadWidths();
+                        map[key] = cols[idx].style.width;
+                        saveWidths(map);
+                    }
+                    handle.addEventListener('mousedown', function (ev) {
+                        ev.preventDefault();
+                        startX = ev.clientX;
+                        startW = th.getBoundingClientRect().width;
+                        document.addEventListener('mousemove', onMove);
+                        document.addEventListener('mouseup', onUp);
+                    });
+                    // Keyboard support
+                    handle.addEventListener('keydown', function (ev) {
+                        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+                        ev.preventDefault();
+                        const cur = th.getBoundingClientRect().width;
+                        const delta = ev.key === 'ArrowRight' ? 12 : -12;
+                        cols[idx].style.width = Math.max(40, cur + delta) + 'px';
+                        const map = loadWidths();
+                        map[key] = cols[idx].style.width;
+                        saveWidths(map);
+                    });
+                });
+            }
+            function init() {
+                document.querySelectorAll('table.series-table, #currentDownloads').forEach(makeResizable);
+            }
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', init);
+            } else {
+                init();
+            }
+            // Re-apply after dynamic row adds if needed (series table is static after load)
+        })();
+
+        // ========== Log row copy buttons ==========
+        document.addEventListener('click', function (e) {
+            const btn = e.target.closest('.copy-log-btn');
+            if (!btn) return;
+            const text = btn.getAttribute('data-text') || '';
+            if (!text) return;
+            navigator.clipboard.writeText(text).then(function () {
+                const orig = btn.textContent;
+                btn.textContent = 'Copied';
+                setTimeout(function () { btn.textContent = orig; }, 1200);
+            }).catch(function () {
+                showToast('Copy failed', true);
+            });
+        });
+
         // ========== Tab switching ==========
         document.querySelectorAll('#mainTabs .nav-link').forEach(function(link) {
             link.addEventListener('click', function(e) {
@@ -1145,12 +1482,12 @@
             }
             var rowNumber = maxIndex + 1;
             var element = '<tr id="sr_' + rowNumber + '">\
- <td><input style=\"width:105%; padding:inherit; box-sizing:border-box;\" type=\"text\" name=\"Name-'+ rowNumber + '\" value=\"\"/></td>\
- <td><input style=\"width:105%; padding:inherit; box-sizing:border-box;\" type=\"text\" name=\"Path-'+ rowNumber + '\" value=\"DefaultPath-replace\"/></td>\
- <td><input style=\"width:105%; padding:inherit; box-sizing:border-box;\" type=\"text\" name=\"Offset-'+ rowNumber + '\" value=\"0\"/></td>\
- <td><input style=\"width:105%; padding:inherit; box-sizing:border-box;\" type=\"text\" name=\"Filter-'+ rowNumber + '\" value=\"\"/></td>\
- <td><input type=\"checkbox\" name=\"InclusiveFilter-'+ rowNumber + '\" value=\"True\"/></td>\
- <td><button id=\"del-' + rowNumber + '\" type=\"button\" class=\"btn-danger-sm\" onclick=\"deleteRow(' + rowNumber + ')\">x</button></td>\
+ <td><input class="series-input" type="text" name="Name-'+ rowNumber + '" value=""/></td>\
+ <td><input class="series-input" type="text" name="Path-'+ rowNumber + '" value="DefaultPath-replace"/></td>\
+ <td class="narrow-col"><input class="narrow-input offset-input" type="text" name="Offset-'+ rowNumber + '" value="0" autocomplete="off"/></td>\
+ <td><input class="series-input" type="text" name="Filter-'+ rowNumber + '" value=""/></td>\
+ <td class="narrow-col"><input type="checkbox" name="InclusiveFilter-'+ rowNumber + '" value="True"/></td>\
+ <td class="narrow-col"><button id="del-' + rowNumber + '" type="button" class="btn-danger-sm" onclick="deleteRow(' + rowNumber + ')">x</button></td>\
     </tr>';
             tbody.innerHTML += element;
         }          
@@ -1491,5 +1828,51 @@
         })();
 
     </script>
+
+    <script type="text/javascript">
+        // Live preview of the effective ffmpeg command line
+        (function () {
+            function updatePreview() {
+                var argsEl = document.getElementById('OutputTranscodeCommandLineArguments');
+                var previewEl = document.getElementById('ffmpegCommandPreview');
+                if (!argsEl || !previewEl) return;
+
+                var hwSel = document.querySelector('select[name="UseTranscodingHWAccel"]');
+                var containerSel = document.querySelector('select[name="PreferredContainer"]');
+
+                var hw = (hwSel && hwSel.value === 'True') ? ' -hwaccel auto' : '';
+                var container = (containerSel && containerSel.value) ? containerSel.value : 'mkv';
+                var muxer = container === 'mp4' ? 'mp4' : 'matroska';
+
+                // Only add -f if the user arguments do not already contain a standalone -f
+                var userArgs = argsEl.value || '';
+                var hasF = /(^|\s)-f(\s|=)/.test(userArgs);
+                var fArg = hasF ? '' : ' -f ' + muxer;
+
+                var cmd = 'ffmpeg -nostdin -progress pipe:1' + hw +
+                          ' -i "input.mkv" -y ' + userArgs.trim() + fArg +
+                          ' "output.' + container + '"';
+                previewEl.value = cmd;
+            }
+
+            var argsEl = document.getElementById('OutputTranscodeCommandLineArguments');
+            if (argsEl) {
+                argsEl.addEventListener('input', updatePreview);
+                argsEl.addEventListener('change', updatePreview);
+            }
+            var hwSel = document.querySelector('select[name="UseTranscodingHWAccel"]');
+            if (hwSel) hwSel.addEventListener('change', updatePreview);
+            var containerSel = document.querySelector('select[name="PreferredContainer"]');
+            if (containerSel) containerSel.addEventListener('change', updatePreview);
+
+            // Initial fill
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', updatePreview);
+            } else {
+                updatePreview();
+            }
+        })();
+    </script>
+
 </body>
 </html>

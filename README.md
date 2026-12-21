@@ -104,6 +104,7 @@ Configuration options can be set in AniDownloader.cfg and Series Data is stored 
 # Web Interface
 Access the web server at 127.0.0.1:8080 to manage downloads, view current list and change settings. Changing the default bind IP may require admin/root privileges.
 The Manual Download tab lets you queue a single episode by magnet or by uploading a .torrent file (series name, path, episode number).
+Agents and scripts can poll a compact JSON snapshot at `GET /api/status` (same basic-auth cookie as the UI). It returns current operation, status rows, recent logs, series count, and language warnings.
 
 # Troubleshooting
 If the program crashes or becomes unresponsive, check logs in /var/log/AniDownloader.log.
