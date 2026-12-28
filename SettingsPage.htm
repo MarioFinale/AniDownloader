@@ -884,6 +884,10 @@
                                 </tbody>
                             </table>
                         </div>
+                                <tr>
+                                    <td>Delay for web requests <span class="info-icon" tabindex="0" role="button" aria-label="Help for Delay for web requests" data-tooltip="Milliseconds to wait between requests to Nyaa.si. Higher values reduce the chance of being rate-limited.">ⓘ</span></td>
+                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="RPSDelayMs" value="RPSDelayMs-replace"></td>
+                                </tr>
                     </details>
                     <details open class="settings-group">
                         <summary>Seeding</summary>
@@ -918,7 +922,7 @@
                         </div>
                     </details>
                     <details open class="settings-group">
-                        <summary>Web Server & Requests</summary>
+                        <summary>Web Server</summary>
                         <div class="table-responsive">
                             <table class="table">
                                 <thead>
@@ -928,10 +932,7 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                <tr>
-                                    <td>Delay for web requests <span class="info-icon" tabindex="0" role="button" aria-label="Help for Delay for web requests" data-tooltip="Milliseconds to wait between requests to Nyaa.si. Higher values reduce the chance of being rate-limited.">ⓘ</span></td>
-                                    <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="number" name="RPSDelayMs" value="RPSDelayMs-replace"></td>
-                                </tr>
+
                                 <tr>
                                     <td>Enable Web Server <span class="info-icon" tabindex="0" role="button" aria-label="Help for Enable Web Server" data-tooltip="Enable or disable the local web interface entirely.">ⓘ</span></td>
                                     <td>
@@ -1046,7 +1047,7 @@
                         </div>
                     </details>
                     <details open class="settings-group">
-                        <summary>Transcoding & Library Optimization</summary>
+                        <summary>Transcoding</summary>
                         <div class="table-responsive">
                             <table class="table">
                                 <thead>
@@ -1065,15 +1066,10 @@
                                         </select>
                                     </td>
                                 </tr>
-                                <tr>
-                                    <td>Scan and optimize existing video files <span class="info-icon" tabindex="0" role="button" aria-label="Help for Scan and optimize existing video files" data-tooltip="When True, periodically scan existing video files and queue those not already in the preferred codec for re-encoding. When False, the library scan is skipped.">ⓘ</span></td>
-                                    <td>
-                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableExistingVideoScanAndOptimize">
-                                            <option value="True" <!--EnableExistingVideoScanAndOptimizeTrueSelected-->>True</option>
-                                            <option value="False" <!--EnableExistingVideoScanAndOptimizeFalseSelected-->>False</option>
-                                        </select>
-                                    </td>
-                                </tr>
+                                
+                                
+                                
+                                
                                 <tr>
                                     <td>Extract subtitles after encode <span class="info-icon" tabindex="0" role="button" aria-label="Help for Extract subtitles after encode" data-tooltip="When True, after a successful encode, subtitle streams are extracted to sidecar files next to the video (e.g. Episode.eng.ass). Failures are logged but do not fail the encode.">ⓘ</span></td>
                                     <td>
@@ -1118,7 +1114,59 @@
                                         <input style="width:100%; padding:inherit; box-sizing:border-box; background:#f4f4f4; color:#333;" type="text" id="ffmpegCommandPreview" readonly value="">
                                     </td>
                                 </tr>
-                                <tr>
+                                
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                    <details open class="settings-group">
+                        <summary>Library Maintenance</summary>
+                        <div class="table-responsive">
+                            <table class="table">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Setting</th>
+                                        <th scope="col">Value</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+<tr>
+                                    <td>Scan and optimize existing video files <span class="info-icon" tabindex="0" role="button" aria-label="Help for Scan and optimize existing video files" data-tooltip="When True, periodically scan existing video files and queue those not already in the preferred codec for re-encoding. When False, the library scan is skipped.">ⓘ</span></td>
+                                    <td>
+                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableExistingVideoScanAndOptimize">
+                                            <option value="True" <!--EnableExistingVideoScanAndOptimizeTrueSelected-->>True</option>
+                                            <option value="False" <!--EnableExistingVideoScanAndOptimizeFalseSelected-->>False</option>
+                                        </select>
+                                    </td>
+                                </tr>
+<tr>
+                                    <td>Search for missing episodes <span class="info-icon" tabindex="0" role="button" aria-label="Help for Search for missing episodes" data-tooltip="When True, during the usual series scan, series whose files follow the recognized naming pattern are checked for gaps between the lowest and highest episode number. Missing episodes are searched for specifically, applying all usual filters except the episode-too-old check.">ⓘ</span></td>
+                                    <td>
+                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableMissingEpisodeSearch">
+                                            <option value="True" <!--EnableMissingEpisodeSearchTrueSelected-->>True</option>
+                                            <option value="False" <!--EnableMissingEpisodeSearchFalseSelected-->>False</option>
+                                        </select>
+                                    </td>
+                                </tr>
+<tr>
+                                    <td>Quarantine corrupted files and re-download <span class="info-icon" tabindex="0" role="button" aria-label="Help for Quarantine corrupted files and re-download" data-tooltip="When True, during the usual series scan, recognized episode files are probed with ffprobe. Corrupted files are moved into a .quarantined folder inside the series directory and the episode is searched for again (usual filters except too-old).">ⓘ</span></td>
+                                    <td>
+                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableCorruptedFileQuarantineAndRedownload">
+                                            <option value="True" <!--EnableCorruptedFileQuarantineAndRedownloadTrueSelected-->>True</option>
+                                            <option value="False" <!--EnableCorruptedFileQuarantineAndRedownloadFalseSelected-->>False</option>
+                                        </select>
+                                    </td>
+                                </tr>
+<tr>
+                                    <td>Also scan SearchPaths folders for missing/corrupted <span class="info-icon" tabindex="0" role="button" aria-label="Help for Also scan SearchPaths folders" data-tooltip="When True, the missing-episode search and corrupted-file quarantine (if those features are enabled) also run on series folders discovered under SearchPaths during the unpreferred-codec scan. Folders use offset 0 and an empty filter.">ⓘ</span></td>
+                                    <td>
+                                        <select style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="EnableMissingAndCorruptedScanOnSearchPaths">
+                                            <option value="True" EnableMissingAndCorruptedScanOnSearchPathsTrueSelected>True</option>
+                                            <option value="False" EnableMissingAndCorruptedScanOnSearchPathsFalseSelected>False</option>
+                                        </select>
+                                    </td>
+                                </tr>
+<tr>
                                     <td>Verification marker suffix <span class="info-icon" tabindex="0" role="button" aria-label="Help for Verification marker suffix" data-tooltip="Suffix appended to a video filename to create its verification marker file. The marker stores size, mtime, and codec so unchanged files can be skipped.">ⓘ</span></td>
                                     <td><input style="width:100%; padding:inherit; box-sizing:border-box;" type="text" name="VerifiedH264MarkerSuffix" value="VerifiedH264MarkerSuffix-replace"></td>
                                 </tr>

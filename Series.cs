@@ -42,7 +42,8 @@ namespace AniDownloaderTerminal
         private const string IllegalPathCharacters = "/\\?%*:|<>";
 
         // Episode files are named with a 2 or 3 digit episode number immediately before the extension.
-        [GeneratedRegex(@"(\d{2,3})\.(?:mp4|mkv)", RegexOptions.IgnoreCase, "en-001")]
+        // Anchored to the end so marker sidecars (e.g. "01.mkv.h264ok") are not treated as episodes.
+        [GeneratedRegex(@"(\d{2,3})\.(?:mp4|mkv)$", RegexOptions.IgnoreCase, "en-001")]
         private static partial Regex DownloadedEpisodeNumberRegex();
 
         /// <summary>
@@ -122,11 +123,17 @@ namespace AniDownloaderTerminal
         public int[] GetEpisodesDownloaded()
         {
             HashSet<int> episodes = [];
-            foreach (string fileName in EnumerateSeriesFiles("GetEpisodesDownloaded"))
+            // Only real video files. Marker sidecars (*.mkv.h264ok, *.mkv.nonpreferred, etc.)
+            // and subtitles must not be counted as present episodes.
+            foreach (string filePath in GetAllEpisodeFiles())
             {
+                string fileName = System.IO.Path.GetFileName(filePath);
                 Match match = DownloadedEpisodeNumberRegex().Match(fileName);
                 if (!match.Success)
                 {
+                    Global.TaskAdmin.Logger.Debug_Log(
+                        $"Video file '{fileName}' for series '{Name}' did not match the episode-number pattern.",
+                        "GetEpisodesDownloaded");
                     continue;
                 }
 
@@ -139,8 +146,26 @@ namespace AniDownloaderTerminal
                     continue;
                 }
                 episodes.Add(episodeNumber);
+                Global.TaskAdmin.Logger.Debug_Log(
+                    $"Recognized episode {episodeNumber} from '{fileName}' for series '{Name}'.",
+                    "GetEpisodesDownloaded");
             }
             return [.. episodes];
+        }
+
+        /// <summary>
+        /// Parses the episode number from a file name that follows the recognized pattern
+        /// (2 or 3 digits immediately before .mp4 or .mkv). Returns null when the pattern is not matched.
+        /// </summary>
+        public static int? GetEpisodeNumberFromFileName(string fileName)
+        {
+            Match match = DownloadedEpisodeNumberRegex().Match(fileName);
+            if (!match.Success) return null;
+            if (int.TryParse(match.Groups[1].Value, out int number))
+            {
+                return number;
+            }
+            return null;
         }
 
         /// <summary>
@@ -219,10 +244,25 @@ namespace AniDownloaderTerminal
         /// <remarks>
         /// How it works: one RSS request is parsed into episode elements. A malformed item is logged and skipped. The filter excludes a matching title when exclusive, or a non-matching title when inclusive. An invalid filter fails this search instead of downloading every release.
         /// </remarks>
-        public async Task<OnlineEpisodeElement[]> GetAvailableSeriesEpisodes()
+        /// <summary>
+        /// Searches Nyaa for this series and returns releases that pass age, seeder, size, batch, and filter checks.
+        /// When <paramref name="specificEpisodeNumber"/> is set, the search query includes that episode number
+        /// and only releases whose (offset-adjusted) episode number matches are returned.
+        /// When <paramref name="ignoreTooOld"/> is true the "episode too old" filter is skipped
+        /// (used for gap-fill and corrupted-file re-download of older episodes).
+        /// </summary>
+        /// <remarks>
+        /// How it works: one RSS request is parsed into episode elements. A malformed item is logged and skipped. The filter excludes a matching title when exclusive, or a non-matching title when inclusive. An invalid filter fails this search instead of downloading every release.
+        /// </remarks>
+        public async Task<OnlineEpisodeElement[]> GetAvailableSeriesEpisodes(int? specificEpisodeNumber = null, bool ignoreTooOld = false)
         {
             List<OnlineEpisodeElement> episodes = [];
-            string encodedName = System.Web.HttpUtility.UrlEncode(Name);
+            string query = Name;
+            if (specificEpisodeNumber.HasValue)
+            {
+                query = Name + " " + specificEpisodeNumber.Value.ToString("00");
+            }
+            string encodedName = System.Web.HttpUtility.UrlEncode(query);
             string searchUrl = string.Format(NyaaRssSearchUrlFormat, encodedName);
             string content = await Global.GetWebStringFromUrl(searchUrl);
             if (string.IsNullOrWhiteSpace(content))
@@ -245,7 +285,7 @@ namespace AniDownloaderTerminal
                 if (!TryParseRelease(item, out OnlineEpisodeElement? element) || element == null) continue;
                 if (element.ProbableEpNumber == null) continue;
                 if (!element.IsAnime) continue;
-                if (element.IsTooOld) continue;
+                if (!ignoreTooOld && element.IsTooOld) continue;
                 if (element.IsTooNew) continue;
                 if (element.TooFewSeeders) continue;
                 if (ReleaseShouldBeExcludedByFilter(element)) continue;
@@ -259,12 +299,54 @@ namespace AniDownloaderTerminal
                 }
 
                 element.AddEpisodeNumberOffset(Offset);
+                if (specificEpisodeNumber.HasValue && element.ProbableEpNumber != specificEpisodeNumber.Value)
+                {
+                    continue;
+                }
                 episodesFound += 1;
                 episodes.Add(element);
             }
 
-            Global.CurrentOpsQueue.Enqueue($"Found {episodesFound} episode candidate{(episodesFound == 1 ? string.Empty : "s")} online.");
+            string searchKind = specificEpisodeNumber.HasValue
+                ? $"specific episode {specificEpisodeNumber.Value:00}"
+                : "series";
+            Global.CurrentOpsQueue.Enqueue($"Found {episodesFound} candidate{(episodesFound == 1 ? string.Empty : "s")} for '{Name}' ({searchKind}).");
+            Global.TaskAdmin.Logger.Debug_Log(
+                $"GetAvailableSeriesEpisodes for '{Name}' ({searchKind}, ignoreTooOld={ignoreTooOld}) returned {episodesFound} candidate(s).",
+                "GetAvailableSeriesEpisodes");
             return [.. episodes];
+        }
+
+        /// <summary>
+        /// Returns episode numbers that are missing between the lowest and highest recognized
+        /// local episode number. An empty result means no gaps or no recognized episodes.
+        /// </summary>
+        public int[] GetMissingEpisodeNumbers()
+        {
+            int[] downloaded = GetEpisodesDownloaded();
+            if (downloaded.Length == 0)
+            {
+                Global.TaskAdmin.Logger.Debug_Log(
+                    $"No recognized episode files for '{Name}', so no gaps to search.",
+                    "GetMissingEpisodeNumbers");
+                return [];
+            }
+
+            int min = downloaded.Min();
+            int max = downloaded.Max();
+            HashSet<int> present = [.. downloaded];
+            List<int> missing = [];
+            for (int number = min; number <= max; number++)
+            {
+                if (!present.Contains(number))
+                {
+                    missing.Add(number);
+                }
+            }
+            Global.TaskAdmin.Logger.Debug_Log(
+                $"Recognized episodes for '{Name}': min={min}, max={max}, count={downloaded.Length}, missing={missing.Count}.",
+                "GetMissingEpisodeNumbers");
+            return [.. missing];
         }
 
         /// <summary>

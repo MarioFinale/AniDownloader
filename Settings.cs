@@ -94,6 +94,32 @@
         static bool _EnableExistingVideoScanAndOptimize = true;
 
         /// <summary>
+        /// When true, during the usual series scan, series whose local files follow the recognized
+        /// naming pattern (episode numbers successfully parsed from file names) are checked for
+        /// gaps between the lowest and highest episode number. Missing episodes are searched for
+        /// specifically, applying all usual filters except the "episode too old" age check.
+        /// </summary>
+        public static bool EnableMissingEpisodeSearch { get => _EnableMissingEpisodeSearch; set => _EnableMissingEpisodeSearch = value; }
+        static bool _EnableMissingEpisodeSearch = false;
+
+        /// <summary>
+        /// When true, during the usual series scan, recognized episode files are probed with ffprobe.
+        /// Corrupted files are moved into a ".quarantined" folder inside the series directory and the
+        /// episode is searched for again (same filters as missing-episode search, except too-old).
+        /// </summary>
+        public static bool EnableCorruptedFileQuarantineAndRedownload { get => _EnableCorruptedFileQuarantineAndRedownload; set => _EnableCorruptedFileQuarantineAndRedownload = value; }
+        static bool _EnableCorruptedFileQuarantineAndRedownload = false;
+
+        /// <summary>
+        /// When true, the missing-episode search and corrupted-file quarantine (if those features
+        /// are themselves enabled) also run on series folders discovered under SearchPaths during
+        /// the unpreferred-codec / need-convert scan. Folders are treated as series with offset 0
+        /// and an empty filter.
+        /// </summary>
+        public static bool EnableMissingAndCorruptedScanOnSearchPaths { get => _EnableMissingAndCorruptedScanOnSearchPaths; set => _EnableMissingAndCorruptedScanOnSearchPaths = value; }
+        static bool _EnableMissingAndCorruptedScanOnSearchPaths = false;
+
+        /// <summary>
         /// When true, after a successful encode (and optional MKV optimization), subtitle streams
         /// present in the output file are extracted to individual external files next to the video.
         /// Files are named {basename}.{language}.{extension} (e.g. Episode 01.eng.ass).
@@ -266,6 +292,9 @@
                 TryUpdateSetting(settingValues, "NeedsConvertFileName", ref _NeedsConvertFileName);
                 TryUpdateSetting(settingValues, "VerifiedH264MarkerSuffix", ref _VerifiedH264MarkerSuffix);
                 TryUpdateSetting(settingValues, "EnableExistingVideoScanAndOptimize", ref _EnableExistingVideoScanAndOptimize);
+                TryUpdateSetting(settingValues, "EnableMissingEpisodeSearch", ref _EnableMissingEpisodeSearch);
+                TryUpdateSetting(settingValues, "EnableCorruptedFileQuarantineAndRedownload", ref _EnableCorruptedFileQuarantineAndRedownload);
+                TryUpdateSetting(settingValues, "EnableMissingAndCorruptedScanOnSearchPaths", ref _EnableMissingAndCorruptedScanOnSearchPaths);
                 TryUpdateSetting(settingValues, "ExtractSubtitlesAfterEncode", ref _ExtractSubtitlesAfterEncode);
                 TryUpdateSetting(settingValues, "PreferredVideoCodec", ref _PreferredVideoCodec);
                 TryUpdateSetting(settingValues, "PreferredContainer", ref _PreferredContainer);

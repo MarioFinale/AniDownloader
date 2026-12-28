@@ -469,5 +469,52 @@ namespace AniDownloaderTerminal
                 return null;
             }
         }
+
+        /// <summary>
+        /// Returns true when ffprobe cannot obtain a positive container duration for the file
+        /// (typical of truncated or otherwise unreadable video files). Returns false when
+        /// ffprobe itself cannot be started, so missing tools do not cause files to be quarantined.
+        /// </summary>
+        public static bool IsVideoFileCorrupted(string filePath)
+        {
+            try
+            {
+                using Process probe = new();
+                probe.StartInfo.FileName = "ffprobe";
+                probe.StartInfo.Arguments = $"-v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \"{filePath}\"";
+                probe.StartInfo.UseShellExecute = false;
+                probe.StartInfo.RedirectStandardOutput = true;
+                probe.StartInfo.RedirectStandardError = true;
+                probe.StartInfo.CreateNoWindow = true;
+                probe.Start();
+                string output = probe.StandardOutput.ReadToEnd().Trim();
+                _ = probe.StandardError.ReadToEnd();
+                if (!probe.WaitForExit(30000))
+                {
+                    probe.Kill();
+                    Global.TaskAdmin.Logger.EX_Log($"ffprobe timed out probing '{filePath}'.", "IsVideoFileCorrupted");
+                    return true;
+                }
+
+                if (probe.ExitCode != 0)
+                {
+                    return true;
+                }
+
+                bool parsed = double.TryParse(output, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds);
+                return !parsed || seconds <= 0;
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                // ffprobe missing from PATH or not executable — do not treat files as corrupted
+                Global.TaskAdmin.Logger.EX_Log($"ffprobe could not be started to check '{filePath}': {ex.Message}", "IsVideoFileCorrupted");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Global.TaskAdmin.Logger.EX_Log($"Unexpected error probing '{filePath}': {ex.Message}", "IsVideoFileCorrupted");
+                return true;
+            }
+        }
     }
 }

@@ -325,25 +325,7 @@ namespace AniDownloaderTerminal
 
                     foreach (Series series in seriesInTable)
                     {
-                        _currentlyScanningSeries = "Scanning : " + series.Name;
-                        OnlineEpisodeElement[] filteredEpisodes = FilterFoundEpisodes(await series.GetAvailableSeriesEpisodes(), series);
-
-                        foreach (OnlineEpisodeElement episodeToDownload in filteredEpisodes)
-                        {
-                            if (episodeToDownload.ProbableEpNumber == null) continue;
-                            int episodeNumber = (int)episodeToDownload.ProbableEpNumber;
-                            string episodeName = series.Name + " " + episodeNumber.ToString("00");
-                            if (_currentSeriesDownloader.Episodes.ContainsKey(episodeName)) continue;
-                            _currentSeriesDownloader.AddTorrentToDictionary(episodeToDownload.TorrentUrl, series.Path, episodeName, episodeNumber);
-                            // Mark non-preferred language so a sidecar can be written when the file is finalized.
-                            if (IsNonPreferredLanguage(episodeToDownload.ProbableLang))
-                            {
-                                if (_currentSeriesDownloader.Episodes.TryGetValue(episodeName, out EpisodeToDownload? added))
-                                {
-                                    added.IsNonPreferredLanguage = true;
-                                }
-                            }
-                        }
+                        await ScanSeriesForMissingAndCorrupted(series);
                     }
                     seriesInTable.Clear();
                     WriteLanguageWarningsFile();
@@ -367,6 +349,150 @@ namespace AniDownloaderTerminal
         /// then processes each series for markers requiring conversion and uncompleted temporary folders.
         /// This method replaces the original SearchForUncompletedEpisodes and SearchForNeedConvertSeries methods.
         /// </summary>
+
+        /// <summary>
+        /// Runs the missing-episode and corrupted-file scans for one series, then searches Nyaa
+        /// (normal + specific gap/quarantine searches) and queues any candidates that pass
+        /// FilterFoundEpisodes. Used both for series in the table and, when enabled, for
+        /// folders discovered under SearchPaths during the unpreferred-codec scan.
+        /// </summary>
+        private async Task ScanSeriesForMissingAndCorrupted(Series series)
+        {
+            _currentlyScanningSeries = "Scanning : " + series.Name;
+            Global.CurrentOpsQueue.Enqueue($"Scanning series: {series.Name}");
+            Global.TaskAdmin.Logger.Log($"Starting scan for series '{series.Name}'.", "UpdateSeries");
+
+            HashSet<int> episodesToSearchSpecifically = [];
+
+            if (Settings.EnableCorruptedFileQuarantineAndRedownload)
+            {
+                Global.TaskAdmin.Logger.Log($"Corrupted-file scan enabled for '{series.Name}'.", "CorruptedFileScan");
+                string quarantineDir = Path.Combine(series.Path, ".quarantined");
+                int filesChecked = 0;
+                int filesQuarantined = 0;
+                foreach (string file in series.GetAllEpisodeFiles())
+                {
+                    string fileName = Path.GetFileName(file);
+                    int? episodeNumberNullable = Series.GetEpisodeNumberFromFileName(fileName);
+                    if (episodeNumberNullable == null) continue;
+                    int episodeNumber = episodeNumberNullable.Value;
+                    filesChecked++;
+
+                    Global.TaskAdmin.Logger.Debug_Log($"Probing '{fileName}' for corruption.", "CorruptedFileScan");
+                    if (EncodeVerification.IsVideoFileCorrupted(file))
+                    {
+                        try
+                        {
+                            Directory.CreateDirectory(quarantineDir);
+                            string destPath = Path.Combine(quarantineDir, fileName);
+                            if (File.Exists(destPath))
+                            {
+                                string timestamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+                                destPath = Path.Combine(quarantineDir, Path.GetFileNameWithoutExtension(fileName) + "." + timestamp + Path.GetExtension(fileName));
+                            }
+                            File.Move(file, destPath);
+                            Global.TaskAdmin.Logger.Log(
+                                $"Quarantined corrupted file '{file}' to '{destPath}' for series '{series.Name}'. Will re-search episode {episodeNumber}.",
+                                "CorruptedFileScan");
+                            episodesToSearchSpecifically.Add(episodeNumber);
+                            filesQuarantined++;
+                        }
+                        catch (Exception ex)
+                        {
+                            Global.TaskAdmin.Logger.EX_Log(
+                                $"Failed to quarantine corrupted file '{file}' for series '{series.Name}': {ex.Message}",
+                                "CorruptedFileScan");
+                        }
+                    }
+                }
+                Global.TaskAdmin.Logger.Log(
+                    $"Corrupted-file scan for '{series.Name}' checked {filesChecked} recognized file(s), quarantined {filesQuarantined}.",
+                    "CorruptedFileScan");
+            }
+
+            if (Settings.EnableMissingEpisodeSearch)
+            {
+                int[] missing = series.GetMissingEpisodeNumbers();
+                Global.TaskAdmin.Logger.Log(
+                    $"Missing-episode search enabled for '{series.Name}'. Found {missing.Length} gap(s): [{string.Join(", ", missing)}].",
+                    "MissingEpisodeSearch");
+                foreach (int m in missing)
+                {
+                    episodesToSearchSpecifically.Add(m);
+                }
+            }
+
+            if (episodesToSearchSpecifically.Count > 0)
+            {
+                Global.TaskAdmin.Logger.Log(
+                    $"Will perform specific searches for {episodesToSearchSpecifically.Count} episode(s) of '{series.Name}': [{string.Join(", ", episodesToSearchSpecifically.OrderBy(n => n))}].",
+                    "UpdateSeries");
+            }
+
+            Global.CurrentOpsQueue.Enqueue($"Searching Nyaa for '{series.Name}'");
+            OnlineEpisodeElement[] normalCandidates = await series.GetAvailableSeriesEpisodes();
+            Global.TaskAdmin.Logger.Log(
+                $"Normal search for '{series.Name}' returned {normalCandidates.Length} candidate(s).",
+                "UpdateSeries");
+
+            List<OnlineEpisodeElement> allCandidates = [.. normalCandidates];
+
+            foreach (int episodeNumber in episodesToSearchSpecifically.OrderBy(n => n))
+            {
+                Global.CurrentOpsQueue.Enqueue($"Searching specifically for '{series.Name}' episode {episodeNumber:00}");
+                Global.TaskAdmin.Logger.Debug_Log(
+                    $"Specific search for '{series.Name}' episode {episodeNumber}.",
+                    "MissingEpisodeSearch");
+                OnlineEpisodeElement[] specific = await series.GetAvailableSeriesEpisodes(episodeNumber, ignoreTooOld: true);
+                Global.TaskAdmin.Logger.Log(
+                    $"Specific search for '{series.Name}' episode {episodeNumber} returned {specific.Length} candidate(s).",
+                    "MissingEpisodeSearch");
+                allCandidates.AddRange(specific);
+            }
+
+            Global.TaskAdmin.Logger.Log(
+                $"Total candidates for '{series.Name}' before filtering: {allCandidates.Count}.",
+                "UpdateSeries");
+
+            Global.CurrentOpsQueue.Enqueue($"Filtering candidates for '{series.Name}'");
+            OnlineEpisodeElement[] filteredEpisodes = FilterFoundEpisodes([.. allCandidates], series);
+            Global.TaskAdmin.Logger.Log(
+                $"After FilterFoundEpisodes, {filteredEpisodes.Length} candidate(s) selected for '{series.Name}'.",
+                "UpdateSeries");
+
+            int queued = 0;
+            foreach (OnlineEpisodeElement episodeToDownload in filteredEpisodes)
+            {
+                if (episodeToDownload.ProbableEpNumber == null) continue;
+                int episodeNumber = (int)episodeToDownload.ProbableEpNumber;
+                string episodeName = series.Name + " " + episodeNumber.ToString("00");
+                if (_currentSeriesDownloader.Episodes.ContainsKey(episodeName))
+                {
+                    Global.TaskAdmin.Logger.Debug_Log(
+                        $"Episode '{episodeName}' already in downloader, skipping.",
+                        "UpdateSeries");
+                    continue;
+                }
+                _currentSeriesDownloader.AddTorrentToDictionary(episodeToDownload.TorrentUrl, series.Path, episodeName, episodeNumber);
+                queued++;
+                Global.TaskAdmin.Logger.Log(
+                    $"Queued '{episodeName}' from '{episodeToDownload.Name}'.",
+                    "UpdateSeries");
+                // Mark non-preferred language so a sidecar can be written when the file is finalized.
+                if (IsNonPreferredLanguage(episodeToDownload.ProbableLang))
+                {
+                    if (_currentSeriesDownloader.Episodes.TryGetValue(episodeName, out EpisodeToDownload? added))
+                    {
+                        added.IsNonPreferredLanguage = true;
+                    }
+                }
+            }
+            Global.TaskAdmin.Logger.Log(
+                $"Finished series '{series.Name}': queued {queued} episode(s).",
+                "UpdateSeries");
+            Global.CurrentOpsQueue.Enqueue($"Finished scanning '{series.Name}' (queued {queued})");
+        }
+
         public void SearchForUncompletedAndNeedConvertSeries()
         {
             // Use HashSet to avoid duplicate series if paths overlap between table and search subdirs
@@ -430,6 +556,24 @@ namespace AniDownloaderTerminal
                 if (Settings.EnableExistingVideoScanAndOptimize)
                 {
                     SearchAndProcessNonH264Videos(row.name, row.path);
+                }
+                if (Settings.EnableMissingAndCorruptedScanOnSearchPaths
+                    && (Settings.EnableMissingEpisodeSearch || Settings.EnableCorruptedFileQuarantineAndRedownload))
+                {
+                    try
+                    {
+                        Series discovered = new(row.name, row.path, 0, string.Empty, false);
+                        Global.TaskAdmin.Logger.Log(
+                            $"Running missing/corrupted scan on SearchPaths folder '{row.name}' at '{row.path}'.",
+                            "SearchPathGapFill");
+                        ScanSeriesForMissingAndCorrupted(discovered).GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        Global.TaskAdmin.Logger.EX_Log(
+                            $"Failed missing/corrupted scan for SearchPaths folder '{row.name}': {ex.Message}",
+                            "SearchPathGapFill");
+                    }
                 }
                 SearchAndProcessUncompleted(row.path);
             }

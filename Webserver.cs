@@ -344,6 +344,36 @@ namespace AniDownloaderTerminal
                     pageData = pageData.Replace("<!--EnableExistingVideoScanAndOptimizeTrueSelected-->", "");
                     pageData = pageData.Replace("<!--EnableExistingVideoScanAndOptimizeFalseSelected-->", "selected");
                 }
+                if (Settings.EnableMissingEpisodeSearch)
+                {
+                    pageData = pageData.Replace("<!--EnableMissingEpisodeSearchTrueSelected-->", "selected");
+                    pageData = pageData.Replace("<!--EnableMissingEpisodeSearchFalseSelected-->", "");
+                }
+                else
+                {
+                    pageData = pageData.Replace("<!--EnableMissingEpisodeSearchTrueSelected-->", "");
+                    pageData = pageData.Replace("<!--EnableMissingEpisodeSearchFalseSelected-->", "selected");
+                }
+                if (Settings.EnableCorruptedFileQuarantineAndRedownload)
+                {
+                    pageData = pageData.Replace("<!--EnableCorruptedFileQuarantineAndRedownloadTrueSelected-->", "selected");
+                    pageData = pageData.Replace("<!--EnableCorruptedFileQuarantineAndRedownloadFalseSelected-->", "");
+                }
+                else
+                {
+                    pageData = pageData.Replace("<!--EnableCorruptedFileQuarantineAndRedownloadTrueSelected-->", "");
+                    pageData = pageData.Replace("<!--EnableCorruptedFileQuarantineAndRedownloadFalseSelected-->", "selected");
+                }
+                if (Settings.EnableMissingAndCorruptedScanOnSearchPaths)
+                {
+                    pageData = pageData.Replace("EnableMissingAndCorruptedScanOnSearchPathsTrueSelected", "selected");
+                    pageData = pageData.Replace("EnableMissingAndCorruptedScanOnSearchPathsFalseSelected", "");
+                }
+                else
+                {
+                    pageData = pageData.Replace("EnableMissingAndCorruptedScanOnSearchPathsTrueSelected", "");
+                    pageData = pageData.Replace("EnableMissingAndCorruptedScanOnSearchPathsFalseSelected", "selected");
+                }
                 if (Settings.ExtractSubtitlesAfterEncode)
                 {
                     pageData = pageData.Replace("<!--ExtractSubtitlesAfterEncodeTrueSelected-->", "selected");
